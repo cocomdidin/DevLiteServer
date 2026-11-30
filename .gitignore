@@ -28,6 +28,7 @@ ehthumbs.db
 Desktop.ini
 
 # Logs & Binlogs
+logs/
 *.log
 *.binlog
 

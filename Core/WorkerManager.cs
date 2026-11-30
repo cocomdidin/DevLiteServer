@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using DevLiteServer.Services;
 
 namespace DevLiteServer.Core;
 
@@ -121,7 +122,7 @@ public static class WorkerManager
 
     public static bool StartWorker(WorkerItem worker, string appRoot, JobObject job)
     {
-        if (worker.IsRunning) return true;
+        if (BaseService.IsWindowsShuttingDown || worker.IsRunning) return false;
 
         try
         {
@@ -169,7 +170,7 @@ public static class WorkerManager
                 try { exitCode = proc.ExitCode; } catch { }
                 worker.Process = null;
 
-                if (worker.Status != "Stopped")
+                if (!BaseService.IsWindowsShuttingDown && worker.Status != "Stopped")
                 {
                     worker.NotifyLog($"[System] Process exited with code {exitCode}");
                     if (exitCode != 0 && worker.RestartOnCrash)
@@ -177,6 +178,7 @@ public static class WorkerManager
                         worker.SetStatus("Crashed (Restarting...)");
                         Task.Delay(3000).ContinueWith(_ =>
                         {
+                            if (BaseService.IsWindowsShuttingDown || worker.Status == "Stopped") return;
                             StartWorker(worker, appRoot, job);
                         });
                         return;
@@ -184,6 +186,12 @@ public static class WorkerManager
                     worker.SetStatus(exitCode == 0 ? "Stopped" : "Failed");
                 }
             };
+
+            if (BaseService.IsWindowsShuttingDown)
+            {
+                worker.SetStatus("Stopped");
+                return false;
+            }
 
             if (proc.Start())
             {
@@ -200,6 +208,7 @@ public static class WorkerManager
             {
                 worker.SetStatus("Failed");
                 worker.NotifyLog("[System] Failed to start process");
+                AppLogger.Error("WorkerManager", $"Failed to start worker '{worker.Name}'.");
                 return false;
             }
         }
@@ -207,6 +216,7 @@ public static class WorkerManager
         {
             worker.SetStatus("Failed");
             worker.NotifyLog($"[System Error] {ex.Message}");
+            AppLogger.Error("WorkerManager", $"Exception starting worker '{worker.Name}'.", ex);
             return false;
         }
     }

@@ -50,11 +50,13 @@ public class MySqlService : BaseService
 
     public override async Task<bool> StartAsync()
     {
+        if (IsWindowsShuttingDown) return false;
         LastError = null;
         string daemon = GetMySqlDaemon();
         if (!File.Exists(daemon))
         {
             LastError = $"mysqld.exe not found at: {daemon}";
+            AppLogger.Error(Name, LastError);
             Status = ServiceStatus.Error;
             return false;
         }
@@ -64,11 +66,14 @@ public class MySqlService : BaseService
             return false;
         }
 
+        if (IsWindowsShuttingDown) return false;
         Status = ServiceStatus.Starting;
 
         try
         {
             await EnsureDatabaseInitializedAsync();
+            if (IsWindowsShuttingDown) return false;
+
             GenerateConfig();
 
             string iniPath = Path.Combine(GetMySqlDirectory(), "my.ini");
@@ -84,9 +89,12 @@ public class MySqlService : BaseService
             CurrentProcess = LaunchProcess(psi);
             await Task.Delay(1000);
 
+            if (IsWindowsShuttingDown) return false;
+
             if (CurrentProcess == null || CurrentProcess.HasExited)
             {
                 LastError = "MySQL daemon exited unexpectedly on startup.";
+                AppLogger.Error(Name, LastError);
                 Status = ServiceStatus.Error;
                 return false;
             }
@@ -97,6 +105,7 @@ public class MySqlService : BaseService
         catch (Exception ex)
         {
             LastError = ex.Message;
+            AppLogger.Error(Name, "Failed to start MySQL service.", ex);
             Status = ServiceStatus.Error;
             return false;
         }
@@ -149,49 +158,55 @@ public class MySqlService : BaseService
 
         try
         {
-            string adminExe = Path.Combine(GetMySqlDirectory(), "bin", "mysqladmin.exe");
-            if (!IsWindowsShuttingDown && File.Exists(adminExe))
+            if (IsWindowsShuttingDown)
             {
-                var stopPsi = new ProcessStartInfo
+                await KillProcessBoundedAsync(CurrentProcess, 1000);
+            }
+            else
+            {
+                string adminExe = Path.Combine(GetMySqlDirectory(), "bin", "mysqladmin.exe");
+                if (File.Exists(adminExe))
                 {
-                    FileName = adminExe,
-                    Arguments = $"-u root --port={Port} shutdown",
-                    WorkingDirectory = GetMySqlDirectory(),
-                    CreateNoWindow = true,
-                    UseShellExecute = false
-                };
-                var stopProc = Process.Start(stopPsi);
-                if (stopProc != null)
+                    var stopPsi = new ProcessStartInfo
+                    {
+                        FileName = adminExe,
+                        Arguments = $"-u root --port={Port} shutdown",
+                        WorkingDirectory = GetMySqlDirectory(),
+                        CreateNoWindow = true,
+                        UseShellExecute = false
+                    };
+                    using var stopProc = Process.Start(stopPsi);
+                    if (stopProc != null)
+                    {
+                        using var cts = new CancellationTokenSource(2500);
+                        try
+                        {
+                            await stopProc.WaitForExitAsync(cts.Token);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            try { stopProc.Kill(true); } catch { }
+                        }
+                    }
+                }
+
+                if (CurrentProcess != null && !CurrentProcess.HasExited)
                 {
-                    using var cts = new CancellationTokenSource(2500);
+                    using var exitCts = new CancellationTokenSource(2000);
                     try
                     {
-                        await stopProc.WaitForExitAsync(cts.Token);
+                        await CurrentProcess.WaitForExitAsync(exitCts.Token);
                     }
                     catch (OperationCanceledException)
                     {
-                        try { stopProc.Kill(true); } catch { }
+                        await KillProcessBoundedAsync(CurrentProcess, 1500);
                     }
                 }
             }
-
-            if (CurrentProcess != null && !CurrentProcess.HasExited)
-            {
-                using var exitCts = new CancellationTokenSource(2000);
-                try
-                {
-                    await CurrentProcess.WaitForExitAsync(exitCts.Token);
-                }
-                catch (OperationCanceledException)
-                {
-                    CurrentProcess.Kill(true);
-                    await CurrentProcess.WaitForExitAsync();
-                }
-            }
         }
-        catch
+        catch (Exception ex)
         {
-            // Ignore error
+            AppLogger.Error(Name, "Error while stopping MySQL service.", ex);
         }
         finally
         {

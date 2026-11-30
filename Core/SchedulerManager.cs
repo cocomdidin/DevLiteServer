@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using DevLiteServer.Services;
 
 namespace DevLiteServer.Core;
 
@@ -12,6 +13,7 @@ public static class SchedulerManager
     };
 
     private static readonly List<SchedulerItem> _tasks = new();
+    private static readonly Dictionary<string, Process> _runningProcesses = new(StringComparer.OrdinalIgnoreCase);
     private static readonly object _syncLock = new();
     private static CancellationTokenSource? _loopCts;
     private static string _appRoot = "";
@@ -161,9 +163,24 @@ public static class SchedulerManager
         _loopCts = null;
 
         List<SchedulerItem> all;
+        List<Process> runningProcs;
         lock (_syncLock)
         {
             all = _tasks.ToList();
+            runningProcs = _runningProcesses.Values.ToList();
+            _runningProcesses.Clear();
+        }
+
+        foreach (var proc in runningProcs)
+        {
+            try
+            {
+                if (!proc.HasExited)
+                {
+                    proc.Kill(true);
+                }
+            }
+            catch { }
         }
 
         foreach (var task in all)
@@ -176,6 +193,7 @@ public static class SchedulerManager
 
     private static void EnsureLoopRunning()
     {
+        if (BaseService.IsWindowsShuttingDown) return;
         if (_loopCts != null && !_loopCts.IsCancellationRequested) return;
         _loopCts = new CancellationTokenSource();
         var ct = _loopCts.Token;
@@ -187,6 +205,8 @@ public static class SchedulerManager
             {
                 while (await timer.WaitForNextTickAsync(ct))
                 {
+                    if (BaseService.IsWindowsShuttingDown) break;
+
                     List<SchedulerItem> due;
                     DateTime now = DateTime.UtcNow;
                     lock (_syncLock)
@@ -198,6 +218,7 @@ public static class SchedulerManager
 
                     foreach (var task in due)
                     {
+                        if (BaseService.IsWindowsShuttingDown) break;
                         _ = RunNowAsync(_appRoot, _job, task);
                     }
                 }
@@ -208,7 +229,7 @@ public static class SchedulerManager
 
     public static async Task RunNowAsync(string appRoot, JobObject? job, SchedulerItem task)
     {
-        if (task.IsRunning) return;
+        if (BaseService.IsWindowsShuttingDown || task.IsRunning) return;
         if (string.IsNullOrWhiteSpace(task.WorkingDirectory) || !Directory.Exists(task.WorkingDirectory))
         {
             task.AppendLog($"[ERROR] Working directory not found: {task.WorkingDirectory}");
@@ -245,12 +266,24 @@ public static class SchedulerManager
             string nodeCurrent = Path.Combine(appRoot, "bin", "nodejs", "current");
             psi.EnvironmentVariables["PATH"] = $"{phpCurrent};{composerDir};{nodeCurrent};{currentPath}";
 
+            if (BaseService.IsWindowsShuttingDown)
+            {
+                task.LastExitCode = -1;
+                return;
+            }
+
             using var proc = Process.Start(psi);
             if (proc == null)
             {
                 task.AppendLog("[ERROR] Failed to start process.");
+                AppLogger.Error("SchedulerManager", $"Failed to start scheduled task '{task.Name}'.");
                 task.LastExitCode = -1;
                 return;
+            }
+
+            lock (_syncLock)
+            {
+                _runningProcesses[task.Id] = proc;
             }
 
             job?.AssignProcess(proc);
@@ -275,10 +308,15 @@ public static class SchedulerManager
         catch (Exception ex)
         {
             task.AppendLog($"[ERROR] {ex.Message}");
+            AppLogger.Error("SchedulerManager", $"Exception running scheduled task '{task.Name}'.", ex);
             task.LastExitCode = -1;
         }
         finally
         {
+            lock (_syncLock)
+            {
+                _runningProcesses.Remove(task.Id);
+            }
             sw.Stop();
             task.LastDurationMs = sw.ElapsedMilliseconds;
             task.LastRunAt = DateTime.Now;

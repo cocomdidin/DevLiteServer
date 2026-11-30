@@ -51,6 +51,7 @@ public class NginxService : BaseService
 
     public override async Task<bool> StartAsync()
     {
+        if (IsWindowsShuttingDown) return false;
         LastError = null;
 
         // Auto-start upstream PHP FastCGI if assigned, not running, and PHP service is enabled
@@ -62,6 +63,7 @@ public class NginxService : BaseService
                 if (!phpStarted)
                 {
                     LastError = $"Upstream PHP failed to start: {DependentPhpService.LastError}";
+                    AppLogger.Error(Name, LastError);
                     Status = ServiceStatus.Error;
                     return false;
                 }
@@ -72,10 +74,13 @@ public class NginxService : BaseService
             await DependentPhpService.EnsureWorkersForConfiguredSitesAsync();
         }
 
+        if (IsWindowsShuttingDown) return false;
+
         string nginxExe = GetNginxExe();
         if (!File.Exists(nginxExe))
         {
             LastError = $"Nginx executable not found: {nginxExe}";
+            AppLogger.Error(Name, LastError);
             Status = ServiceStatus.Error;
             return false;
         }
@@ -86,6 +91,7 @@ public class NginxService : BaseService
             return false;
         }
 
+        if (IsWindowsShuttingDown) return false;
         Status = ServiceStatus.Starting;
 
         try
@@ -112,6 +118,8 @@ public class NginxService : BaseService
             CurrentProcess = LaunchProcess(psi);
             await Task.Delay(600);
 
+            if (IsWindowsShuttingDown) return false;
+
             if (CurrentProcess == null || CurrentProcess.HasExited)
             {
                 string errorLog = Path.Combine(logsDir, "error.log");
@@ -124,6 +132,7 @@ public class NginxService : BaseService
                     }
                 }
                 LastError ??= "Nginx process exited unexpectedly on startup.";
+                AppLogger.Error(Name, LastError);
                 Status = ServiceStatus.Error;
                 return false;
             }
@@ -134,6 +143,7 @@ public class NginxService : BaseService
         catch (Exception ex)
         {
             LastError = ex.Message;
+            AppLogger.Error(Name, "Failed to start Nginx service.", ex);
             Status = ServiceStatus.Error;
             return false;
         }
@@ -165,7 +175,7 @@ public class NginxService : BaseService
 
     public async Task<bool> ReloadAsync()
     {
-        if (Status != ServiceStatus.Running) return false;
+        if (IsWindowsShuttingDown || Status != ServiceStatus.Running) return false;
         try
         {
             GenerateConfig();
@@ -181,17 +191,26 @@ public class NginxService : BaseService
                     CreateNoWindow = true,
                     UseShellExecute = false
                 };
-                var reloadProc = Process.Start(reloadPsi);
+                using var reloadProc = Process.Start(reloadPsi);
                 if (reloadProc != null)
                 {
-                    await reloadProc.WaitForExitAsync();
+                    using var cts = new CancellationTokenSource(2000);
+                    try
+                    {
+                        await reloadProc.WaitForExitAsync(cts.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        try { reloadProc.Kill(true); } catch { }
+                    }
                     return true;
                 }
             }
             return false;
         }
-        catch
+        catch (Exception ex)
         {
+            AppLogger.Error(Name, "Failed to reload Nginx configuration.", ex);
             return false;
         }
     }
@@ -214,22 +233,28 @@ public class NginxService : BaseService
                     CreateNoWindow = true,
                     UseShellExecute = false
                 };
-                var stopProc = Process.Start(stopPsi);
+                using var stopProc = Process.Start(stopPsi);
                 if (stopProc != null)
                 {
-                    await stopProc.WaitForExitAsync();
+                    using var cts = new CancellationTokenSource(2000);
+                    try
+                    {
+                        await stopProc.WaitForExitAsync(cts.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        try { stopProc.Kill(true); } catch { }
+                    }
                 }
             }
 
-            if (CurrentProcess != null && !CurrentProcess.HasExited)
-            {
-                CurrentProcess.Kill(true);
-                await CurrentProcess.WaitForExitAsync();
-            }
+            await KillProcessBoundedAsync(CurrentProcess, 1000);
+            KillLingeringProcessesInDirectory("nginx", GetNginxDirectory(), IsWindowsShuttingDown ? 0 : 500);
         }
         catch (Exception ex)
         {
             LastError = ex.Message;
+            AppLogger.Error(Name, "Error while stopping Nginx service.", ex);
         }
         finally
         {

@@ -167,11 +167,13 @@ public class PhpService : BaseService
 
     public override async Task<bool> StartAsync()
     {
+        if (IsWindowsShuttingDown) return false;
         LastError = null;
         string phpCgi = GetPhpCgiPath();
         if (!File.Exists(phpCgi))
         {
             LastError = $"php-cgi.exe not found at: {phpCgi}";
+            AppLogger.Error(Name, LastError);
             Status = ServiceStatus.Error;
             return false;
         }
@@ -185,21 +187,28 @@ public class PhpService : BaseService
             }
         }
 
+        if (IsWindowsShuttingDown) return false;
+
         Status = ServiceStatus.Starting;
         _supervisorCts = new CancellationTokenSource();
 
         try
         {
             await SslCertificateManager.EnsureCaBundleAsync(AppRoot);
+            if (IsWindowsShuttingDown) return false;
+
             EnsureConfig(GetPhpDirectory());
             StartPrimaryWorkers();
             _ = Task.Run(() => SupervisorLoopAsync(_supervisorCts.Token));
 
             await Task.Delay(300);
 
+            if (IsWindowsShuttingDown) return false;
+
             if (CurrentProcess == null || CurrentProcess.HasExited)
             {
                 LastError = "php-cgi process exited immediately. Check if VC++ Redistributable is installed.";
+                AppLogger.Error(Name, LastError);
                 Status = ServiceStatus.Error;
                 return false;
             }
@@ -213,6 +222,7 @@ public class PhpService : BaseService
         catch (Exception ex)
         {
             LastError = ex.Message;
+            AppLogger.Error(Name, "Failed to start PHP service.", ex);
             Status = ServiceStatus.Error;
             return false;
         }
@@ -270,6 +280,7 @@ public class PhpService : BaseService
 
     public async Task<bool> EnsureWorkerForVersionAsync(string version)
     {
+        if (IsWindowsShuttingDown) return false;
         if (string.IsNullOrWhiteSpace(version) ||
             version.Equals("default", StringComparison.OrdinalIgnoreCase) ||
             version.Equals(_config.ActivePhp, StringComparison.OrdinalIgnoreCase))
@@ -295,6 +306,8 @@ public class PhpService : BaseService
 
         int basePort = GetPortForVersion(version, Port);
         await SslCertificateManager.EnsureCaBundleAsync(AppRoot);
+        if (IsWindowsShuttingDown) return false;
+
         EnsureConfig(versionDir);
 
         var worker = new PhpWorkerInfo
@@ -304,6 +317,7 @@ public class PhpService : BaseService
         };
 
         StartExtraWorkers(worker);
+        if (IsWindowsShuttingDown) return false;
 
         lock (_extraWorkers)
         {
@@ -348,6 +362,8 @@ public class PhpService : BaseService
 
     private void StartPrimaryWorkers()
     {
+        if (IsWindowsShuttingDown) return;
+
         string phpCgi = GetPhpCgiPath();
         string phpDir = GetPhpDirectory();
 
@@ -360,6 +376,7 @@ public class PhpService : BaseService
 
             for (int i = 0; i < WorkerCount; i++)
             {
+                if (IsWindowsShuttingDown) break;
                 if (_primaryWorkers[i] == null || _primaryWorkers[i]!.HasExited)
                 {
                     _primaryWorkers[i] = LaunchPhpWorker(phpCgi, phpDir, Port + i, i == 0);
@@ -372,6 +389,8 @@ public class PhpService : BaseService
 
     private void StartExtraWorkers(PhpWorkerInfo worker)
     {
+        if (IsWindowsShuttingDown) return;
+
         string versionDir = Path.Combine(AppRoot, "bin", "php", worker.Version);
         string phpCgi = Path.Combine(versionDir, "php-cgi.exe");
 
@@ -384,6 +403,7 @@ public class PhpService : BaseService
 
             for (int i = 0; i < WorkerCount; i++)
             {
+                if (IsWindowsShuttingDown) break;
                 if (worker.Processes[i] == null || worker.Processes[i]!.HasExited)
                 {
                     worker.Processes[i] = LaunchPhpWorker(phpCgi, versionDir, worker.BasePort + i, false);
@@ -394,6 +414,8 @@ public class PhpService : BaseService
 
     private Process? LaunchPhpWorker(string phpCgi, string workingDir, int port, bool setAsCurrent = false)
     {
+        if (IsWindowsShuttingDown) return null;
+
         var psi = new ProcessStartInfo
         {
             FileName = phpCgi,
@@ -410,9 +432,9 @@ public class PhpService : BaseService
 
     private async Task SupervisorLoopAsync(CancellationToken token)
     {
-        while (!token.IsCancellationRequested)
+        while (!token.IsCancellationRequested && !IsWindowsShuttingDown)
         {
-            if (Status == ServiceStatus.Running)
+            if (Status == ServiceStatus.Running && !IsWindowsShuttingDown)
             {
                 string phpCgi = GetPhpCgiPath();
                 string phpDir = GetPhpDirectory();
@@ -421,6 +443,11 @@ public class PhpService : BaseService
                 {
                     for (int i = 0; i < WorkerCount; i++)
                     {
+                        if (token.IsCancellationRequested || IsWindowsShuttingDown || Status != ServiceStatus.Running)
+                        {
+                            break;
+                        }
+
                         if (i >= _primaryWorkers.Count)
                         {
                             _primaryWorkers.Add(null);
@@ -428,7 +455,17 @@ public class PhpService : BaseService
 
                         if (_primaryWorkers[i] == null || _primaryWorkers[i]!.HasExited)
                         {
-                            _primaryWorkers[i] = LaunchPhpWorker(phpCgi, phpDir, Port + i, i == 0);
+                            try
+                            {
+                                _primaryWorkers[i] = LaunchPhpWorker(phpCgi, phpDir, Port + i, i == 0);
+                            }
+                            catch (Exception ex)
+                            {
+                                if (!IsWindowsShuttingDown)
+                                {
+                                    AppLogger.Error(Name, $"Supervisor failed to respawn primary php-cgi worker on port {Port + i}.", ex);
+                                }
+                            }
                         }
                     }
 
@@ -448,9 +485,9 @@ public class PhpService : BaseService
 
     private async Task ExtraWorkerSupervisorLoopAsync(PhpWorkerInfo worker, CancellationToken token)
     {
-        while (!token.IsCancellationRequested)
+        while (!token.IsCancellationRequested && !IsWindowsShuttingDown)
         {
-            if (Status == ServiceStatus.Running)
+            if (Status == ServiceStatus.Running && !IsWindowsShuttingDown)
             {
                 string versionDir = Path.Combine(AppRoot, "bin", "php", worker.Version);
                 string phpCgi = Path.Combine(versionDir, "php-cgi.exe");
@@ -459,6 +496,11 @@ public class PhpService : BaseService
                 {
                     for (int i = 0; i < WorkerCount; i++)
                     {
+                        if (token.IsCancellationRequested || IsWindowsShuttingDown || Status != ServiceStatus.Running)
+                        {
+                            break;
+                        }
+
                         if (i >= worker.Processes.Count)
                         {
                             worker.Processes.Add(null);
@@ -466,7 +508,17 @@ public class PhpService : BaseService
 
                         if (worker.Processes[i] == null || worker.Processes[i]!.HasExited)
                         {
-                            worker.Processes[i] = LaunchPhpWorker(phpCgi, versionDir, worker.BasePort + i, false);
+                            try
+                            {
+                                worker.Processes[i] = LaunchPhpWorker(phpCgi, versionDir, worker.BasePort + i, false);
+                            }
+                            catch (Exception ex)
+                            {
+                                if (!IsWindowsShuttingDown)
+                                {
+                                    AppLogger.Error(Name, $"Supervisor failed to respawn PHP {worker.Version} worker on port {worker.BasePort + i}.", ex);
+                                }
+                            }
                         }
                     }
                 }
@@ -546,41 +598,19 @@ public class PhpService : BaseService
         }
 
         // 3. Force-kill any lingering/orphaned php-cgi processes inside LiteServer bin/php
-        KillLingeringPhpProcesses();
+        KillLingeringProcessesInDirectory("php-cgi", Path.Combine(AppRoot, "bin", "php"), IsWindowsShuttingDown ? 0 : 500);
 
         // 4. Await port release for all workers so new PHP instances don't encounter port collisions
-        foreach (var p in portsToWait.Distinct())
+        if (!IsWindowsShuttingDown)
         {
-            await WaitForPortReleaseAsync(p, 2000);
+            foreach (var p in portsToWait.Distinct())
+            {
+                await WaitForPortReleaseAsync(p, 2000);
+            }
         }
 
         Status = ServiceStatus.Stopped;
         return true;
-    }
-
-    private void KillLingeringPhpProcesses()
-    {
-        try
-        {
-            string phpBinRoot = Path.Combine(AppRoot, "bin", "php");
-            foreach (var proc in Process.GetProcessesByName("php-cgi"))
-            {
-                try
-                {
-                    string? exePath = proc.MainModule?.FileName;
-                    if (!string.IsNullOrEmpty(exePath) && exePath.StartsWith(phpBinRoot, StringComparison.OrdinalIgnoreCase))
-                    {
-                        proc.Kill(true);
-                        proc.WaitForExit(1000);
-                    }
-                }
-                catch
-                {
-                    try { proc.Kill(true); } catch { }
-                }
-            }
-        }
-        catch { }
     }
 
     private static async Task WaitForPortReleaseAsync(int port, int timeoutMs = 2000)

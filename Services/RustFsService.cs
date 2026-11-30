@@ -42,11 +42,13 @@ public class RustFsService : BaseService
 
     public override async Task<bool> StartAsync()
     {
+        if (IsWindowsShuttingDown) return false;
         LastError = null;
         string exe = GetRustFsExe();
         if (!File.Exists(exe))
         {
             LastError = $"rustfs.exe not found at: {exe}";
+            AppLogger.Error(Name, LastError);
             Status = ServiceStatus.Error;
             return false;
         }
@@ -60,6 +62,8 @@ public class RustFsService : BaseService
         {
             return false;
         }
+
+        if (IsWindowsShuttingDown) return false;
 
         string dataDir = GetDataDirectory();
         if (!Directory.Exists(dataDir))
@@ -86,9 +90,12 @@ public class RustFsService : BaseService
             CurrentProcess = LaunchProcess(psi);
             await Task.Delay(500);
 
+            if (IsWindowsShuttingDown) return false;
+
             if (CurrentProcess == null || CurrentProcess.HasExited)
             {
                 LastError = "RustFS process exited unexpectedly on startup.";
+                AppLogger.Error(Name, LastError);
                 Status = ServiceStatus.Error;
                 return false;
             }
@@ -99,6 +106,7 @@ public class RustFsService : BaseService
         catch (Exception ex)
         {
             LastError = $"Failed to start RustFS: {ex.Message}";
+            AppLogger.Error(Name, LastError, ex);
             Status = ServiceStatus.Error;
             return false;
         }
@@ -111,13 +119,12 @@ public class RustFsService : BaseService
 
         try
         {
-            if (CurrentProcess != null && !CurrentProcess.HasExited)
-            {
-                CurrentProcess.Kill(true);
-                await CurrentProcess.WaitForExitAsync();
-            }
+            await KillProcessBoundedAsync(CurrentProcess, 1000);
         }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLogger.Error(Name, "Error while stopping RustFS service.", ex);
+        }
         finally
         {
             CurrentProcess = null;

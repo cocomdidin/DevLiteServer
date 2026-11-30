@@ -51,11 +51,13 @@ public class RedisService : BaseService
 
     public override async Task<bool> StartAsync()
     {
+        if (IsWindowsShuttingDown) return false;
         LastError = null;
         string daemon = GetDaemonPath();
         if (!File.Exists(daemon))
         {
             LastError = $"redis-server.exe not found at: {daemon}";
+            AppLogger.Error(Name, LastError);
             Status = ServiceStatus.Error;
             return false;
         }
@@ -65,6 +67,7 @@ public class RedisService : BaseService
             return false;
         }
 
+        if (IsWindowsShuttingDown) return false;
         Status = ServiceStatus.Starting;
 
         try
@@ -81,9 +84,12 @@ public class RedisService : BaseService
             CurrentProcess = LaunchProcess(psi);
             await Task.Delay(300);
 
+            if (IsWindowsShuttingDown) return false;
+
             if (CurrentProcess == null || CurrentProcess.HasExited)
             {
                 LastError = "Redis server exited unexpectedly on startup.";
+                AppLogger.Error(Name, LastError);
                 Status = ServiceStatus.Error;
                 return false;
             }
@@ -94,6 +100,7 @@ public class RedisService : BaseService
         catch (Exception ex)
         {
             LastError = ex.Message;
+            AppLogger.Error(Name, "Failed to start Redis service.", ex);
             Status = ServiceStatus.Error;
             return false;
         }
@@ -105,15 +112,11 @@ public class RedisService : BaseService
 
         try
         {
-            if (CurrentProcess != null && !CurrentProcess.HasExited)
-            {
-                CurrentProcess.Kill(true);
-                await CurrentProcess.WaitForExitAsync();
-            }
+            await KillProcessBoundedAsync(CurrentProcess, 1000);
         }
-        catch
+        catch (Exception ex)
         {
-            // Ignore error
+            AppLogger.Error(Name, "Error while stopping Redis service.", ex);
         }
         finally
         {

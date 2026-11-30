@@ -41,11 +41,13 @@ public class MailpitService : BaseService
 
     public override async Task<bool> StartAsync()
     {
+        if (IsWindowsShuttingDown) return false;
         LastError = null;
         string exe = GetMailpitExe();
         if (!File.Exists(exe))
         {
             LastError = $"mailpit.exe not found at: {exe}";
+            AppLogger.Error(Name, LastError);
             Status = ServiceStatus.Error;
             return false;
         }
@@ -59,6 +61,8 @@ public class MailpitService : BaseService
         {
             return false;
         }
+
+        if (IsWindowsShuttingDown) return false;
 
         string dataDir = GetDataDirectory();
         if (!Directory.Exists(dataDir))
@@ -83,9 +87,12 @@ public class MailpitService : BaseService
             CurrentProcess = LaunchProcess(psi);
             await Task.Delay(300);
 
+            if (IsWindowsShuttingDown) return false;
+
             if (CurrentProcess == null || CurrentProcess.HasExited)
             {
                 LastError = "Mailpit process exited unexpectedly on startup.";
+                AppLogger.Error(Name, LastError);
                 Status = ServiceStatus.Error;
                 return false;
             }
@@ -96,6 +103,7 @@ public class MailpitService : BaseService
         catch (Exception ex)
         {
             LastError = ex.Message;
+            AppLogger.Error(Name, "Failed to start Mailpit service.", ex);
             Status = ServiceStatus.Error;
             return false;
         }
@@ -107,15 +115,11 @@ public class MailpitService : BaseService
 
         try
         {
-            if (CurrentProcess != null && !CurrentProcess.HasExited)
-            {
-                CurrentProcess.Kill(true);
-                await CurrentProcess.WaitForExitAsync();
-            }
+            await KillProcessBoundedAsync(CurrentProcess, 1000);
         }
-        catch
+        catch (Exception ex)
         {
-            // Ignore error
+            AppLogger.Error(Name, "Error while stopping Mailpit service.", ex);
         }
         finally
         {

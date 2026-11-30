@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.RegularExpressions;
 using DevLiteServer.Core.Downloader;
+using DevLiteServer.Services;
 
 namespace DevLiteServer.Core;
 
@@ -61,6 +62,11 @@ public static class CloudflareTunnelManager
 
     public static async Task<TunnelSession> StartTunnelAsync(string appRoot, JobObject job, SiteItem site, AppConfig config)
     {
+        if (BaseService.IsWindowsShuttingDown)
+        {
+            throw new OperationCanceledException("Windows is shutting down.");
+        }
+
         string exe = GetCloudflaredExe(appRoot);
         if (!File.Exists(exe))
         {

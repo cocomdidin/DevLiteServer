@@ -51,11 +51,13 @@ public class PostgreSqlService : BaseService
 
     public override async Task<bool> StartAsync()
     {
+        if (IsWindowsShuttingDown) return false;
         LastError = null;
         string daemon = GetDaemonPath();
         if (!File.Exists(daemon))
         {
             LastError = $"postgres.exe not found at: {daemon}";
+            AppLogger.Error(Name, LastError);
             Status = ServiceStatus.Error;
             return false;
         }
@@ -65,11 +67,13 @@ public class PostgreSqlService : BaseService
             return false;
         }
 
+        if (IsWindowsShuttingDown) return false;
         Status = ServiceStatus.Starting;
 
         try
         {
             await EnsureDatabaseInitializedAsync();
+            if (IsWindowsShuttingDown) return false;
 
             var psi = new ProcessStartInfo
             {
@@ -83,9 +87,12 @@ public class PostgreSqlService : BaseService
             CurrentProcess = LaunchProcess(psi);
             await Task.Delay(1000);
 
+            if (IsWindowsShuttingDown) return false;
+
             if (CurrentProcess == null || CurrentProcess.HasExited)
             {
                 LastError = "PostgreSQL server exited unexpectedly on startup.";
+                AppLogger.Error(Name, LastError);
                 Status = ServiceStatus.Error;
                 return false;
             }
@@ -96,6 +103,7 @@ public class PostgreSqlService : BaseService
         catch (Exception ex)
         {
             LastError = ex.Message;
+            AppLogger.Error(Name, "Failed to start PostgreSQL service.", ex);
             Status = ServiceStatus.Error;
             return false;
         }
@@ -151,19 +159,23 @@ public class PostgreSqlService : BaseService
                 using var stopProc = Process.Start(psi);
                 if (stopProc != null)
                 {
-                    await stopProc.WaitForExitAsync();
+                    using var cts = new CancellationTokenSource(2500);
+                    try
+                    {
+                        await stopProc.WaitForExitAsync(cts.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        try { stopProc.Kill(true); } catch { }
+                    }
                 }
             }
 
-            if (CurrentProcess != null && !CurrentProcess.HasExited)
-            {
-                CurrentProcess.Kill(true);
-                await CurrentProcess.WaitForExitAsync();
-            }
+            await KillProcessBoundedAsync(CurrentProcess, 1000);
         }
-        catch
+        catch (Exception ex)
         {
-            // Ignore error
+            AppLogger.Error(Name, "Error while stopping PostgreSQL service.", ex);
         }
         finally
         {

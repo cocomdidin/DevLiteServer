@@ -4269,6 +4269,7 @@ public partial class MainForm : Form
         {
             lblStatusText.Text = $"❌ [{svc.Name}] {svc.LastError}";
             lblStatusText.ForeColor = ModernColors.Danger;
+            AppLogger.Error(svc.Name, svc.LastError);
         }
         else if (status == ServiceStatus.Running)
         {
@@ -5175,25 +5176,41 @@ public partial class MainForm : Form
             var tasks = new List<Task>();
             foreach (var svc in _services)
             {
-                if (svc.Status == ServiceStatus.Running || svc.Status == ServiceStatus.Starting)
+                if (svc.Status != ServiceStatus.Stopped && svc.Status != ServiceStatus.NotInstalled)
                 {
                     var captured = svc;
                     tasks.Add(Task.Run(async () =>
                     {
-                        try { await captured.StopAsync(); } catch { }
+                        try
+                        {
+                            await captured.StopAsync();
+                        }
+                        catch (Exception ex)
+                        {
+                            AppLogger.Error("Shutdown", $"Error stopping {captured.Name}.", ex);
+                        }
                     }));
                 }
             }
 
             tasks.Add(Task.Run(() =>
             {
-                try { WorkerManager.StopAllWorkers(); } catch { }
-                try { SchedulerManager.StopAll(); } catch { }
-                try { CloudflareTunnelManager.StopAllTunnels(); } catch { }
-                try { DnsServer.Instance.Stop(); } catch { }
+                try { WorkerManager.StopAllWorkers(); } catch (Exception ex) { AppLogger.Error("Shutdown", "Error stopping workers.", ex); }
+                try { SchedulerManager.StopAll(); } catch (Exception ex) { AppLogger.Error("Shutdown", "Error stopping schedulers.", ex); }
+                try { CloudflareTunnelManager.StopAllTunnels(); } catch (Exception ex) { AppLogger.Error("Shutdown", "Error stopping tunnels.", ex); }
+                try { DnsServer.Instance.Stop(); } catch (Exception ex) { AppLogger.Error("Shutdown", "Error stopping DNS server.", ex); }
             }));
 
-            Task.WhenAll(tasks).Wait(timeoutMs);
+            bool completed = Task.WhenAll(tasks).Wait(timeoutMs);
+            if (!completed)
+            {
+                AppLogger.Warn("Shutdown", $"Graceful shutdown timed out after {timeoutMs}ms; forcing JobObject termination.");
+            }
+            else
+            {
+                AppLogger.Info("Shutdown", "Graceful shutdown completed cleanly.");
+            }
+
             try { _job.Dispose(); } catch { }
         }
         finally
@@ -5226,6 +5243,8 @@ public partial class MainForm : Form
     {
         if (m.Msg == WM_QUERYENDSESSION)
         {
+            BaseService.IsWindowsShuttingDown = true;
+            AppLogger.Info("Shutdown", "WM_QUERYENDSESSION received; blocking new child process spawns.");
             m.Result = new IntPtr(1);
             return;
         }
@@ -5233,7 +5252,16 @@ public partial class MainForm : Form
         {
             if (m.WParam != IntPtr.Zero)
             {
+                AppLogger.Info("Shutdown", "WM_ENDSESSION (ending) received; performing graceful shutdown.");
                 PerformGracefulShutdown(3500);
+            }
+            else
+            {
+                if (Volatile.Read(ref _shutdownCleanupDone) == 0)
+                {
+                    BaseService.IsWindowsShuttingDown = false;
+                }
+                AppLogger.Info("Shutdown", "WM_ENDSESSION (cancelled) received; resuming normal operation.");
             }
             base.WndProc(ref m);
             return;
