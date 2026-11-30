@@ -221,7 +221,6 @@ partial class MainForm
             TextAlign = ContentAlignment.BottomLeft
         };
 
-        var secCore = CreateNavSection("CORE");
         var secRuntimes = CreateNavSection("RUNTIMES");
         var secInfra = CreateNavSection("DATA & SERVICES");
         var secSystem = CreateNavSection("SYSTEM");
@@ -231,7 +230,7 @@ partial class MainForm
             navSettings, secSystem,
             navWorkers, navServices, navDatabases, secInfra,
             navNode, navPhp, secRuntimes,
-            navSites, navDashboard, secCore
+            navSites, navDashboard
         ]);
 
         // Sidebar Footer

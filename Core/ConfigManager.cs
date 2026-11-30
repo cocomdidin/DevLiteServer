@@ -15,6 +15,10 @@ public class AppConfig
     public string PreferredEditor { get; set; } = "vscode";
     public string CustomEditorPath { get; set; } = "";
 
+    // Window dimensions (0 = use default size)
+    public int WindowWidth { get; set; } = 0;
+    public int WindowHeight { get; set; } = 0;
+
     // Enabled services
     public bool EnableNginx { get; set; } = true;
     public bool EnablePhp { get; set; } = true;
@@ -202,6 +206,10 @@ public static class ConfigManager
                         config.PreferredEditor = val;
                     else if (key.Equals("CustomEditorPath", StringComparison.OrdinalIgnoreCase))
                         config.CustomEditorPath = val;
+                    else if (key.Equals("WindowWidth", StringComparison.OrdinalIgnoreCase) && int.TryParse(val, out int ww))
+                        config.WindowWidth = ww;
+                    else if (key.Equals("WindowHeight", StringComparison.OrdinalIgnoreCase) && int.TryParse(val, out int wh))
+                        config.WindowHeight = wh;
                     break;
 
                 case "AUTOSTART":
@@ -281,6 +289,8 @@ public static class ConfigManager
             $"RegisterUserPath={config.RegisterUserPath.ToString().ToLower()}",
             $"PreferredEditor={config.PreferredEditor}",
             $"CustomEditorPath={config.CustomEditorPath}",
+            $"WindowWidth={config.WindowWidth}",
+            $"WindowHeight={config.WindowHeight}",
             "",
             "[Services]",
             $"Nginx={config.EnableNginx.ToString().ToLower()}",

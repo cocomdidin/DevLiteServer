@@ -68,6 +68,16 @@ public partial class MainForm : Form
         string iniPath = Path.Combine(_appRoot, "config.ini");
         _config = ConfigManager.Load(iniPath);
 
+        if (_config.WindowWidth > 0 && _config.WindowHeight > 0)
+        {
+            var workArea = Screen.FromControl(this).WorkingArea;
+            int w = Math.Clamp(_config.WindowWidth, Math.Max(MinimumSize.Width, 400), workArea.Width);
+            int h = Math.Clamp(_config.WindowHeight, Math.Max(MinimumSize.Height, 300), workArea.Height);
+            Size = new Size(w, h);
+        }
+
+        ResizeEnd += (_, _) => SaveWindowSize();
+
         // Sync Windows Logon Startup state with registry
         if (_config.StartWithWindows != WindowsStartup.IsEnabled())
         {
@@ -2859,43 +2869,14 @@ public partial class MainForm : Form
         var ttClient = new ToolTip();
         ttClient.SetToolTip(btnClient, "Open database client\n(Right-click or Shift+Click to choose another client)");
 
-        ModernButton? btnDataDir = null;
-        if (!string.IsNullOrEmpty(dataDirPath))
-        {
-            btnDataDir = new ModernButton
-            {
-                Text = "Data",
-                IconKind = IconKind.Folder,
-                IconSize = 10,
-                Width = 64,
-                Height = 32,
-                BorderRadius = 6,
-                ShowBorder = true,
-                NormalColor = ModernColors.Card,
-                HoverColor = ModernColors.SurfaceHover,
-                ForeColor = ModernColors.TextSecondary,
-                Font = new Font("Segoe UI", 8.25f, FontStyle.Bold)
-            };
-            btnDataDir.Click += (s, e) =>
-            {
-                if (!Directory.Exists(dataDirPath)) Directory.CreateDirectory(dataDirPath);
-                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dataDirPath}\"") { UseShellExecute = true });
-            };
-            card.Controls.Add(btnDataDir);
-        }
-
         void LayoutServiceButtons()
         {
             int cardH = card.Height - 10;
             int rightX = card.Width > 200 ? card.Width - btnToggle.Width - 14 : 500;
             btnToggle.Location = new Point(rightX, (cardH - btnToggle.Height) / 2);
             btnClient.Location = new Point(btnToggle.Left - btnClient.Width - 8, (cardH - btnClient.Height) / 2);
-            if (btnDataDir != null)
-            {
-                btnDataDir.Location = new Point(btnClient.Left - btnDataDir.Width - 8, (cardH - btnDataDir.Height) / 2);
-            }
 
-            int leftLimit = (btnDataDir != null ? btnDataDir.Left : btnClient.Left) - 10;
+            int leftLimit = btnClient.Left - 10;
             int maxDescW = leftLimit - lblDesc.Left;
             if (maxDescW > 50)
             {
@@ -4867,8 +4848,20 @@ public partial class MainForm : Form
     private async void BtnStopAll_Click(object? sender, EventArgs e) => await StopAllServicesAsync();
     private async void BtnExit_Click(object? sender, EventArgs e) => await ExitApplicationAsync();
 
+    private void SaveWindowSize()
+    {
+        if (WindowState != FormWindowState.Normal || IsDisposed) return;
+        if (Width <= 0 || Height <= 0) return;
+        if (_config.WindowWidth == Width && _config.WindowHeight == Height) return;
+
+        _config.WindowWidth = Width;
+        _config.WindowHeight = Height;
+        ConfigManager.Save(Path.Combine(_appRoot, "config.ini"), _config);
+    }
+
     private async Task ExitApplicationAsync()
     {
+        SaveWindowSize();
         _isExitingExplicitly = true;
         btnExit.Enabled = false;
         btnStartAll.Enabled = false;
@@ -5160,6 +5153,7 @@ public partial class MainForm : Form
     {
         if (Interlocked.Exchange(ref _shutdownCleanupDone, 1) != 0) return;
 
+        SaveWindowSize();
         _isShuttingDown = true;
         _isExitingExplicitly = true;
         BaseService.IsWindowsShuttingDown = true;
