@@ -9,6 +9,20 @@ http {
     default_type  application/octet-stream;
     sendfile        on;
     keepalive_timeout  65;
+    access_log     off;
+    server_names_hash_bucket_size 128;
+
+    # SSL/TLS session resumption for fast HTTPS handshakes
+    ssl_session_cache   shared:SSL:10m;
+    ssl_session_timeout 10m;
+    ssl_session_tickets on;
+    ssl_buffer_size     4k;
+
+    # WebSocket upgrade mapping (preserves keepalive on regular HTTP requests)
+    map $http_upgrade $connection_upgrade {
+        default upgrade;
+        ''      '';
+    }
 
     # Upstream PHP FastCGI pools
     include upstreams.conf;

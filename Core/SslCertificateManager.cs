@@ -30,13 +30,16 @@ public static class SslCertificateManager
         using var caCert = EnsureRootCertificateAuthority(sslDir);
         EnsureRootCaTrusted(caCert);
 
-        // Check if certificate already exists and was issued by LiteServer Root CA
+        // Check if certificate already exists, uses ECDSA, and was issued by LiteServer Root CA
         if (File.Exists(certFile) && File.Exists(keyFile))
         {
             try
             {
                 using var existingCert = X509CertificateLoader.LoadCertificateFromFile(certFile);
-                if (existingCert.Issuer.Contains("LiteServer") && existingCert.NotAfter > DateTime.UtcNow.AddDays(14))
+                using var existingEcdsa = existingCert.GetECDsaPublicKey();
+                if (existingEcdsa != null &&
+                    existingCert.Issuer.Contains("LiteServer") &&
+                    existingCert.NotAfter > DateTime.UtcNow.AddDays(14))
                 {
                     return (certFile.Replace('\\', '/'), keyFile.Replace('\\', '/'));
                 }
@@ -49,12 +52,11 @@ public static class SslCertificateManager
 
         try
         {
-            using var leafRsa = RSA.Create(2048);
+            using var leafEcdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             var req = new CertificateRequest(
                 $"CN={cleanDomain}",
-                leafRsa,
-                HashAlgorithmName.SHA256,
-                RSASignaturePadding.Pkcs1);
+                leafEcdsa,
+                HashAlgorithmName.SHA256);
 
             // Subject Alternative Names (SAN)
             var sanBuilder = new SubjectAlternativeNameBuilder();
@@ -73,9 +75,9 @@ public static class SslCertificateManager
             // Basic Constraints (End Entity, not CA)
             req.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, false));
 
-            // Key Usage
+            // Key Usage (RFC 5480: DigitalSignature only for ECDSA leaf certificates)
             req.CertificateExtensions.Add(new X509KeyUsageExtension(
-                X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, false));
+                X509KeyUsageFlags.DigitalSignature, false));
 
             // Enhanced Key Usage: Server Authentication + Client Authentication
             req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
@@ -93,17 +95,25 @@ public static class SslCertificateManager
             byte[] serialNumber = new byte[16];
             RandomNumberGenerator.Fill(serialNumber);
 
-            // Sign leaf certificate using Root CA
-            using var leafCert = req.Create(
-                caCert,
-                DateTimeOffset.UtcNow.AddDays(-1),
-                DateTimeOffset.UtcNow.AddYears(2),
-                serialNumber);
+            // Sign leaf certificate using Root CA (explicit signature generator allows RSA Root CA to sign ECDSA leaf cert)
+            using var caRsa = caCert.GetRSAPrivateKey();
+            using var leafCert = caRsa != null
+                ? req.Create(
+                    caCert.SubjectName,
+                    X509SignatureGenerator.CreateForRSA(caRsa, RSASignaturePadding.Pkcs1),
+                    DateTimeOffset.UtcNow.AddDays(-1),
+                    DateTimeOffset.UtcNow.AddYears(2),
+                    serialNumber)
+                : req.Create(
+                    caCert,
+                    DateTimeOffset.UtcNow.AddDays(-1),
+                    DateTimeOffset.UtcNow.AddYears(2),
+                    serialNumber);
 
             string leafCertPem = leafCert.ExportCertificatePem();
             string caCertPem = caCert.ExportCertificatePem();
             string fullChainPem = $"{leafCertPem}\n{caCertPem}";
-            string leafKeyPem = leafRsa.ExportPkcs8PrivateKeyPem();
+            string leafKeyPem = leafEcdsa.ExportPkcs8PrivateKeyPem();
 
             File.WriteAllText(certFile, fullChainPem);
             File.WriteAllText(keyFile, leafKeyPem);
