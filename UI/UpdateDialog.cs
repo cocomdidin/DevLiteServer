@@ -57,10 +57,15 @@ public class UpdateDialog : Form
             Location = new Point(24, 12)
         };
 
+        string releaseTitle = _info.ReleaseName.Trim();
+        string readyText = releaseTitle.StartsWith("Dev Lite Server", StringComparison.OrdinalIgnoreCase)
+            ? $"{releaseTitle} is ready to install."
+            : $"Dev Lite Server {releaseTitle} is ready to install.";
+
         _lblSub = new Label
         {
             Text = _info.IsUpdateAvailable
-                ? $"Dev Lite Server {_info.ReleaseName} is ready to install."
+                ? readyText
                 : $"You are running the latest version (v{_info.CurrentVersion}).",
             Font = new Font("Segoe UI", 9f),
             ForeColor = ModernColors.TextSecondary,
