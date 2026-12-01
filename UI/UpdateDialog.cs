@@ -11,7 +11,6 @@ public class UpdateDialog : Form
     private readonly Label _lblTitle;
     private readonly Label _lblSub;
     private readonly Label _lblVersionBadges;
-    private readonly ModernTextBox _txtNotes;
     private readonly ProgressBar _progressBar;
     private readonly Label _lblStatus;
 
@@ -32,7 +31,7 @@ public class UpdateDialog : Form
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
         }
         catch { }
-        Size = new Size(540, 470);
+        Size = new Size(540, 275);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -87,42 +86,19 @@ public class UpdateDialog : Form
             AutoSize = true
         };
 
-        var lblNotesHeader = new Label
-        {
-            Text = "Release Notes:",
-            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
-            ForeColor = ModernColors.TextMuted,
-            Location = new Point(24, 115),
-            AutoSize = true
-        };
-
-        _txtNotes = new ModernTextBox
-        {
-            Multiline = true,
-            ReadOnly = true,
-            Location = new Point(24, 138),
-            Size = new Size(476, 175),
-            BorderRadius = 6,
-            BackColor = ModernColors.Card,
-            ForeColor = ModernColors.TextSecondary,
-            Font = new Font("Segoe UI", 9f),
-            Text = string.IsNullOrWhiteSpace(_info.ReleaseNotes) ? "No detailed release notes provided." : _info.ReleaseNotes.Replace("\n", "\r\n")
-        };
-        _txtNotes.InnerTextBox.ScrollBars = ScrollBars.Vertical;
-
         _lblStatus = new Label
         {
             Text = "",
             Font = new Font("Segoe UI", 8.5f),
             ForeColor = ModernColors.TextSecondary,
-            Location = new Point(24, 322),
+            Location = new Point(24, 120),
             Size = new Size(476, 20),
             Visible = false
         };
 
         _progressBar = new ProgressBar
         {
-            Location = new Point(24, 346),
+            Location = new Point(24, 144),
             Size = new Size(476, 18),
             Minimum = 0,
             Maximum = 100,
@@ -201,8 +177,6 @@ public class UpdateDialog : Form
 
         Controls.Add(headerPanel);
         Controls.Add(_lblVersionBadges);
-        Controls.Add(lblNotesHeader);
-        Controls.Add(_txtNotes);
         Controls.Add(_lblStatus);
         Controls.Add(_progressBar);
         Controls.Add(footerPanel);
