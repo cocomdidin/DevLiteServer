@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -293,7 +292,6 @@ public static class VirtualHostManager
     public static void GenerateVhostsConfig(string appRoot, AppConfig config, string nginxConfDir)
     {
         var sites = GetAllSites(appRoot);
-        var existingDomains = BuildExistingDomainsSet(sites);
         string vhostsOutputFile = Path.Combine(nginxConfDir, "vhosts.conf");
 
         var sb = new StringBuilder();
@@ -322,13 +320,11 @@ public static class VirtualHostManager
             sb.AppendLine($"    listen       {config.HttpPort};");
 
             // SSL Configuration
-            string? certPath = null;
-            string? keyPath = null;
             if (site.SslEnabled)
             {
                 try
                 {
-                    (certPath, keyPath) = SslCertificateManager.EnsureCertificate(appRoot, site.Domain);
+                    var (certPath, keyPath) = SslCertificateManager.EnsureCertificate(appRoot, site.Domain);
                     sb.AppendLine($"    listen       {config.HttpsPort} ssl;");
                     sb.AppendLine("    http2 on;");
                     sb.AppendLine($"    ssl_certificate      \"{certPath}\";");
@@ -382,26 +378,6 @@ public static class VirtualHostManager
             sb.AppendLine("    }");
             sb.AppendLine("}");
             sb.AppendLine();
-
-            if (!site.IsProxy && site.SslEnabled && certPath != null && keyPath != null)
-            {
-                string? viteDomain = GetAutoViteProxyDomain(site, existingDomains);
-                if (viteDomain != null)
-                {
-                    sb.AppendLine($"# Auto Vite HTTP/2 Reverse Proxy for {viteDomain} -> http://127.0.0.1:5173");
-                    sb.AppendLine("server {");
-                    sb.AppendLine($"    listen       {config.HttpsPort} ssl;");
-                    sb.AppendLine("    http2 on;");
-                    sb.AppendLine($"    ssl_certificate      \"{certPath}\";");
-                    sb.AppendLine($"    ssl_certificate_key  \"{keyPath}\";");
-                    sb.AppendLine("    ssl_protocols        TLSv1.2 TLSv1.3;");
-                    sb.AppendLine("    ssl_ciphers          HIGH:!aNULL:!MD5;");
-                    sb.AppendLine($"    server_name  {viteDomain};");
-                    AppendReverseProxyLocation(sb, 5173);
-                    sb.AppendLine("}");
-                    sb.AppendLine();
-                }
-            }
         }
 
         File.WriteAllText(vhostsOutputFile, sb.ToString());
@@ -424,32 +400,6 @@ public static class VirtualHostManager
         sb.AppendLine("        proxy_read_timeout 86400s;");
         sb.AppendLine("        proxy_send_timeout 86400s;");
         sb.AppendLine("    }");
-    }
-
-    private static HashSet<string> BuildExistingDomainsSet(IEnumerable<SiteItem> sites)
-    {
-        return new HashSet<string>(
-            sites.Where(s => !string.IsNullOrWhiteSpace(s.Domain))
-                 .Select(s => s.Domain.Trim()),
-            StringComparer.OrdinalIgnoreCase);
-    }
-
-    private static string? GetAutoViteProxyDomain(SiteItem site, HashSet<string> existingDomains)
-    {
-        if (site.IsProxy || !site.SslEnabled || string.IsNullOrWhiteSpace(site.Domain))
-            return null;
-
-        string cleanDomain = site.Domain.Trim().ToLowerInvariant();
-        if (cleanDomain.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
-            cleanDomain.StartsWith("*.") ||
-            cleanDomain.StartsWith("vite.") ||
-            IPAddress.TryParse(cleanDomain, out _))
-        {
-            return null;
-        }
-
-        string viteDomain = $"vite.{cleanDomain}";
-        return existingDomains.Contains(viteDomain) ? null : viteDomain;
     }
 
     private static void AppendStorageLocationBlock(StringBuilder sb, SiteItem site, string docRoot, string upstreamName)
@@ -624,7 +574,6 @@ public static class VirtualHostManager
     public static bool NeedsHostsSync(string appRoot)
     {
         var sites = GetAllSites(appRoot);
-        var existingDomains = BuildExistingDomainsSet(sites);
         string hostsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "drivers", "etc", "hosts");
         if (!File.Exists(hostsPath)) return false;
 
@@ -634,12 +583,6 @@ public static class VirtualHostManager
             foreach (var site in sites)
             {
                 if (!currentHosts.Contains(site.Domain, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-
-                string? viteDomain = GetAutoViteProxyDomain(site, existingDomains);
-                if (viteDomain != null && !currentHosts.Contains(viteDomain, StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
                 }
@@ -656,7 +599,6 @@ public static class VirtualHostManager
     public static async Task<bool> SyncHostsFileBatchAsync(string appRoot)
     {
         var sites = GetAllSites(appRoot);
-        var existingDomains = BuildExistingDomainsSet(sites);
         string hostsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "drivers", "etc", "hosts");
         if (!File.Exists(hostsPath)) return false;
 
@@ -676,11 +618,6 @@ public static class VirtualHostManager
         foreach (var site in sites)
         {
             blockSb.AppendLine($"127.0.0.1 {site.Domain}");
-            string? viteDomain = GetAutoViteProxyDomain(site, existingDomains);
-            if (viteDomain != null)
-            {
-                blockSb.AppendLine($"127.0.0.1 {viteDomain}");
-            }
         }
         blockSb.Append(HostsMarkerEnd);
 
