@@ -387,8 +387,13 @@ public static class PackageDownloader
                 return content;
             }
 
-            // Replace if empty or pointing to a missing file
-            if (string.IsNullOrEmpty(currentVal) || !File.Exists(currentVal))
+            string legacyBaseCa = Path.Combine(Path.GetDirectoryName(value) ?? "", "cacert.pem").Replace('\\', '/');
+
+            // Replace if empty, missing, or pointing to the legacy unmerged cacert.pem
+            if (string.IsNullOrEmpty(currentVal) ||
+                !File.Exists(currentVal) ||
+                (!string.Equals(value, legacyBaseCa, StringComparison.OrdinalIgnoreCase) &&
+                 string.Equals(currentVal.Replace('\\', '/'), legacyBaseCa, StringComparison.OrdinalIgnoreCase)))
             {
                 modified = true;
                 return Regex.Replace(content, $@"(?m)^[ \t]*{escapedKey}\s*=.*$", targetLine);

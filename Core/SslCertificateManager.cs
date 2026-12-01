@@ -29,6 +29,7 @@ public static class SslCertificateManager
         // Ensure Root CA exists and is trusted
         using var caCert = EnsureRootCertificateAuthority(sslDir);
         EnsureRootCaTrusted(caCert);
+        EnsureCombinedCaBundle(appRoot);
 
         // Check if certificate already exists, uses ECDSA, and was issued by LiteServer Root CA
         if (File.Exists(certFile) && File.Exists(keyFile))
@@ -244,23 +245,89 @@ public static class SslCertificateManager
     private static readonly SemaphoreSlim CaBundleLock = new(1, 1);
 
     /// <summary>
-    /// Gets the expected path for the Mozilla CA bundle (cacert.pem) used by PHP cURL/OpenSSL.
+    /// Gets the path to the base Mozilla CA bundle (ssl/cacert.pem).
     /// </summary>
-    public static string GetCaBundlePath(string appRoot)
+    public static string GetBaseCaBundlePath(string appRoot)
     {
         return Path.Combine(appRoot, "ssl", "cacert.pem");
     }
 
     /// <summary>
-    /// Ensures ssl/cacert.pem exists and is reasonably fresh (under 90 days old).
+    /// Gets the expected path for the CA bundle used by PHP cURL/OpenSSL
+    /// (prefers ssl/cacert-combined.pem when available, falling back to ssl/cacert.pem).
+    /// </summary>
+    public static string GetCaBundlePath(string appRoot)
+    {
+        string combinedPath = Path.Combine(appRoot, "ssl", "cacert-combined.pem");
+        return File.Exists(combinedPath) ? combinedPath : GetBaseCaBundlePath(appRoot);
+    }
+
+    /// <summary>
+    /// Combines ssl/cacert.pem with the local LiteServer Root CA (ssl/ca/rootCA.crt) into
+    /// ssl/cacert-combined.pem so PHP cURL/OpenSSL trusts both internet and local *.test HTTPS domains.
+    /// </summary>
+    public static string? EnsureCombinedCaBundle(string appRoot)
+    {
+        string baseCaPath = GetBaseCaBundlePath(appRoot);
+        if (!IsValidCaBundle(baseCaPath, TimeSpan.MaxValue))
+        {
+            return null;
+        }
+
+        string rootCaPath = GetRootCaCertPath(appRoot);
+        string combinedPath = Path.Combine(appRoot, "ssl", "cacert-combined.pem");
+
+        try
+        {
+            bool hasRootCa = File.Exists(rootCaPath);
+            if (File.Exists(combinedPath))
+            {
+                DateTime combinedWrite = File.GetLastWriteTimeUtc(combinedPath);
+                DateTime baseWrite = File.GetLastWriteTimeUtc(baseCaPath);
+                DateTime rootWrite = hasRootCa ? File.GetLastWriteTimeUtc(rootCaPath) : DateTime.MinValue;
+
+                if (combinedWrite >= baseWrite && combinedWrite >= rootWrite && new FileInfo(combinedPath).Length > 50_000)
+                {
+                    return combinedPath;
+                }
+            }
+
+            string baseContent = File.ReadAllText(baseCaPath);
+            string tempPath = combinedPath + ".tmp";
+
+            if (hasRootCa)
+            {
+                string rootCaPem = File.ReadAllText(rootCaPath).Trim();
+                string merged = baseContent.TrimEnd() +
+                    "\n\n# LiteServer Development Root CA\n" +
+                    rootCaPem + "\n";
+                File.WriteAllText(tempPath, merged);
+            }
+            else
+            {
+                File.WriteAllText(tempPath, baseContent);
+            }
+
+            File.Move(tempPath, combinedPath, overwrite: true);
+            return combinedPath;
+        }
+        catch
+        {
+            return File.Exists(combinedPath) ? combinedPath : baseCaPath;
+        }
+    }
+
+    /// <summary>
+    /// Ensures ssl/cacert.pem exists and is reasonably fresh (under 90 days old),
+    /// then generates ssl/cacert-combined.pem including the local Root CA.
     /// Downloads from curl.se if missing or stale; falls back to existing file if offline.
     /// </summary>
     public static async Task<string?> EnsureCaBundleAsync(string appRoot, bool forceRefresh = false, CancellationToken ct = default)
     {
-        string caPath = GetCaBundlePath(appRoot);
+        string caPath = GetBaseCaBundlePath(appRoot);
         if (!forceRefresh && IsValidCaBundle(caPath, TimeSpan.FromDays(90)))
         {
-            return caPath;
+            return EnsureCombinedCaBundle(appRoot) ?? caPath;
         }
 
         await CaBundleLock.WaitAsync(ct);
@@ -268,7 +335,7 @@ public static class SslCertificateManager
         {
             if (!forceRefresh && IsValidCaBundle(caPath, TimeSpan.FromDays(90)))
             {
-                return caPath;
+                return EnsureCombinedCaBundle(appRoot) ?? caPath;
             }
 
             string? sslDir = Path.GetDirectoryName(caPath);
@@ -289,7 +356,7 @@ public static class SslCertificateManager
                 string tempPath = caPath + ".tmp";
                 await File.WriteAllBytesAsync(tempPath, data, ct);
                 File.Move(tempPath, caPath, overwrite: true);
-                return caPath;
+                return EnsureCombinedCaBundle(appRoot) ?? caPath;
             }
         }
         catch
@@ -301,7 +368,9 @@ public static class SslCertificateManager
             CaBundleLock.Release();
         }
 
-        return IsValidCaBundle(caPath, TimeSpan.MaxValue) ? caPath : null;
+        return IsValidCaBundle(caPath, TimeSpan.MaxValue)
+            ? (EnsureCombinedCaBundle(appRoot) ?? caPath)
+            : null;
     }
 
     private static bool IsValidCaBundle(string caPath, TimeSpan maxAge)
