@@ -27,6 +27,7 @@ public partial class MainForm : Form
     private bool _allowVisible;
     private bool _hasAutoStartedServices = false;
     private bool _hasRunStartupTasks = false;
+    private bool _hasScheduledTrayStartup = false;
     private bool _isExitingExplicitly = false;
     private volatile bool _isShuttingDown = false;
     private int _shutdownCleanupDone = 0;
@@ -4823,6 +4824,7 @@ public partial class MainForm : Form
         }
         catch (Exception ex)
         {
+            AppLogger.Error("Startup", "Auto-start services failed.", ex);
             lblStatusText.Text = $"⚠ Auto-start error: {ex.Message}";
             lblStatusText.ForeColor = ModernColors.Danger;
         }
@@ -5117,9 +5119,14 @@ public partial class MainForm : Form
             if (!IsHandleCreated)
             {
                 CreateHandle();
-                // OnLoad never fires when form stays permanently hidden (--tray mode).
-                // Schedule startup tasks via BeginInvoke so they run on the message loop
-                // after the handle and all controls are fully initialized.
+            }
+
+            // OnLoad never fires when form stays permanently hidden (--tray mode),
+            // and the handle may already be created earlier in the constructor (e.g. Screen.FromControl).
+            // Schedule startup tasks once via BeginInvoke so they run on the message loop.
+            if (!_hasScheduledTrayStartup && !_hasRunStartupTasks)
+            {
+                _hasScheduledTrayStartup = true;
                 BeginInvoke(new Action(async () => await RunStartupTasksAsync()));
             }
         }
