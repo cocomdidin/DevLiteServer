@@ -266,16 +266,36 @@ public static class PackageDownloader
             string content = File.ReadAllText(iniPath);
             bool modified = false;
 
-            // 1. Uncomment or add zend_extension=opcache
-            if (content.Contains(";zend_extension=opcache"))
+            string? phpDir = Path.GetDirectoryName(iniPath);
+            bool hasOpcacheDll = !string.IsNullOrEmpty(phpDir) &&
+                File.Exists(Path.Combine(phpDir, "ext", "php_opcache.dll"));
+
+            // 1. Uncomment or add zend_extension=opcache (PHP <= 8.4), or comment it out if built-in (PHP 8.5+)
+            if (hasOpcacheDll)
             {
-                content = content.Replace(";zend_extension=opcache", "zend_extension=opcache");
-                modified = true;
+                if (content.Contains(";zend_extension=opcache"))
+                {
+                    content = content.Replace(";zend_extension=opcache", "zend_extension=opcache");
+                    modified = true;
+                }
+                else if (!Regex.IsMatch(content, @"(?m)^zend_extension\s*=\s*opcache"))
+                {
+                    content += "\r\n[opcache]\r\nzend_extension=opcache\r\nopcache.enable=1\r\nopcache.enable_cli=0\r\nopcache.memory_consumption=96\r\nopcache.interned_strings_buffer=12\r\nopcache.max_accelerated_files=16000\r\nopcache.validate_timestamps=1\r\nopcache.revalidate_freq=1\r\n";
+                    modified = true;
+                }
             }
-            else if (!Regex.IsMatch(content, @"(?m)^zend_extension\s*=\s*opcache"))
+            else
             {
-                content += "\r\n[opcache]\r\nzend_extension=opcache\r\nopcache.enable=1\r\nopcache.enable_cli=0\r\nopcache.memory_consumption=96\r\nopcache.interned_strings_buffer=12\r\nopcache.max_accelerated_files=16000\r\nopcache.validate_timestamps=1\r\nopcache.revalidate_freq=1\r\n";
-                modified = true;
+                if (Regex.IsMatch(content, @"(?m)^[ \t]*zend_extension\s*=\s*(php_)?opcache(\.dll)?\b"))
+                {
+                    content = Regex.Replace(content, @"(?m)^[ \t]*(zend_extension\s*=\s*(php_)?opcache(\.dll)?.*)$", ";$1");
+                    modified = true;
+                }
+                if (!Regex.IsMatch(content, @"(?m)^[ \t]*;?[ \t]*opcache\.enable\s*="))
+                {
+                    content += "\r\n[opcache]\r\nopcache.enable=1\r\nopcache.enable_cli=0\r\nopcache.memory_consumption=96\r\nopcache.interned_strings_buffer=12\r\nopcache.max_accelerated_files=16000\r\nopcache.validate_timestamps=1\r\nopcache.revalidate_freq=1\r\n";
+                    modified = true;
+                }
             }
 
             // 2. Ensure opcache.enable=1

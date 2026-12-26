@@ -348,10 +348,8 @@ public class PhpService : BaseService
                 DevLiteServer.Core.Downloader.PackageDownloader.ConfigurePhpIni(phpDir);
             }
         }
-        else
-        {
-            DevLiteServer.Core.Downloader.PackageDownloader.EnsureOpCacheEnabled(phpIni);
-        }
+
+        DevLiteServer.Core.Downloader.PackageDownloader.EnsureOpCacheEnabled(phpIni);
 
         string? caBundlePath = SslCertificateManager.EnsureCombinedCaBundle(AppRoot);
         if (!string.IsNullOrEmpty(caBundlePath) && File.Exists(caBundlePath))

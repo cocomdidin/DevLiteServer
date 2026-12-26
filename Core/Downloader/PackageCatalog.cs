@@ -8,10 +8,30 @@ public static class PackageCatalog
     [
         new PackageItem
         {
+            Id = "php-8.6",
+            Name = "PHP 8.6",
+            Category = "PHP",
+            Tag = "Current Release (NTS x64)",
+            DownloadUrl = "https://windows.php.net/downloads/releases/php-8.6.1-nts-Win32-vs18-x64.zip",
+            FolderName = "php-8.6",
+            ApproximateSizeBytes = 39_600_000
+        },
+        new PackageItem
+        {
+            Id = "php-8.5",
+            Name = "PHP 8.5",
+            Category = "PHP",
+            Tag = "Active Support (NTS x64)",
+            DownloadUrl = "https://windows.php.net/downloads/releases/php-8.5.14-nts-Win32-vs17-x64.zip",
+            FolderName = "php-8.5",
+            ApproximateSizeBytes = 36_400_000
+        },
+        new PackageItem
+        {
             Id = "php-8.4",
             Name = "PHP 8.4",
             Category = "PHP",
-            Tag = "Current Release (NTS x64)",
+            Tag = "Active Support (NTS x64)",
             DownloadUrl = "https://windows.php.net/downloads/releases/php-8.4.4-nts-Win32-vs17-x64.zip",
             FolderName = "php-8.4",
             ApproximateSizeBytes = 32_500_000

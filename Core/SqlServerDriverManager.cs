@@ -71,15 +71,21 @@ public static class SqlServerDriverManager
             string? pdoEntry = null;
             string? srvEntry = null;
 
-            if (versionFolder.Contains("8.5", StringComparison.OrdinalIgnoreCase))
+            if (versionFolder.Contains("8.6", StringComparison.OrdinalIgnoreCase))
             {
-                zipUrl = "https://github.com/microsoft/msphpsql/releases/download/v5.13.3/Windows_5.13.3RTW.zip";
+                zipUrl = "https://github.com/microsoft/msphpsql/releases/download/v5.14.0/Windows_5.14.0RTW.zip";
+                pdoEntry = "Windows/php_pdo_sqlsrv_86_nts_x64.dll";
+                srvEntry = "Windows/php_sqlsrv_86_nts_x64.dll";
+            }
+            else if (versionFolder.Contains("8.5", StringComparison.OrdinalIgnoreCase))
+            {
+                zipUrl = "https://github.com/microsoft/msphpsql/releases/download/v5.14.0/Windows_5.14.0RTW.zip";
                 pdoEntry = "Windows/php_pdo_sqlsrv_85_nts_x64.dll";
                 srvEntry = "Windows/php_sqlsrv_85_nts_x64.dll";
             }
             else if (versionFolder.Contains("8.4", StringComparison.OrdinalIgnoreCase))
             {
-                zipUrl = "https://github.com/microsoft/msphpsql/releases/download/v5.13.3/Windows_5.13.3RTW.zip";
+                zipUrl = "https://github.com/microsoft/msphpsql/releases/download/v5.14.0/Windows_5.14.0RTW.zip";
                 pdoEntry = "Windows/php_pdo_sqlsrv_84_nts_x64.dll";
                 srvEntry = "Windows/php_sqlsrv_84_nts_x64.dll";
             }
