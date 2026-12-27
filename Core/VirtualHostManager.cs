@@ -46,6 +46,30 @@ public static class VirtualHostManager
 
     public static List<SiteItem> DetectVirtualHosts(string appRoot) => GetAllSites(appRoot);
 
+    public static bool IsIgnoredWwwFolder(string? folderName)
+    {
+        if (string.IsNullOrWhiteSpace(folderName)) return true;
+        return folderName.StartsWith('.') ||
+               folderName.EndsWith(".worktrees", StringComparison.OrdinalIgnoreCase) ||
+               folderName.EndsWith(".worktree", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsAutoDiscoveredWwwSitePath(string appRoot, string physicalPath)
+    {
+        if (string.IsNullOrWhiteSpace(physicalPath)) return false;
+
+        string wwwRoot = Path.GetFullPath(Path.Combine(appRoot, "www"))
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string normPath = Path.GetFullPath(physicalPath)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        string? parentDir = Path.GetDirectoryName(normPath);
+        string folderName = Path.GetFileName(normPath);
+
+        return string.Equals(parentDir, wwwRoot, StringComparison.OrdinalIgnoreCase) &&
+               !IsIgnoredWwwFolder(folderName);
+    }
+
     /// <summary>
     /// Loads all configured sites, merging discovered /www folders with external sites and custom settings.
     /// </summary>
@@ -68,7 +92,7 @@ public static class VirtualHostManager
             foreach (var dir in Directory.GetDirectories(wwwDir))
             {
                 string folderName = Path.GetFileName(dir);
-                if (string.IsNullOrWhiteSpace(folderName) || folderName.StartsWith('.')) continue;
+                if (IsIgnoredWwwFolder(folderName)) continue;
 
                 string normalizedDir = Path.GetFullPath(dir);
                 var existing = savedSites.FirstOrDefault(s =>
@@ -108,6 +132,11 @@ public static class VirtualHostManager
                     changed = true;
                 }
             }
+        }
+
+        if (resultList.Count != savedSites.Count)
+        {
+            changed = true;
         }
 
         if (changed || !File.Exists(GetSitesJsonPath(appRoot)))

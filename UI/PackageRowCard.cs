@@ -16,6 +16,7 @@ public class PackageRowCard : Panel
     private readonly Label _lblTag;
     private readonly Label _lblStatus;
     private readonly ModernButton _btnAction;
+    private readonly ModernButton _btnUpdate;
     private readonly ModernButton _btnSwitch;
     private readonly ModernButton _btnDelete;
     private readonly ToolTip _tip = new();
@@ -24,19 +25,22 @@ public class PackageRowCard : Panel
     private bool _isDownloading = false;
     private readonly Action? _onChanged;
     private readonly Func<PackageItem, Task>? _onSwitchAsync;
+    private readonly Func<PackageItem, Func<Task<bool>>, Task<bool>>? _onRunUpdateAsync;
 
     public PackageRowCard(
         PackageItem pkg,
         string appRoot,
         AppConfig config,
         Action? onChanged = null,
-        Func<PackageItem, Task>? onSwitchAsync = null)
+        Func<PackageItem, Task>? onSwitchAsync = null,
+        Func<PackageItem, Func<Task<bool>>, Task<bool>>? onRunUpdateAsync = null)
     {
         _pkg = pkg;
         _appRoot = appRoot;
         _config = config;
         _onChanged = onChanged;
         _onSwitchAsync = onSwitchAsync;
+        _onRunUpdateAsync = onRunUpdateAsync;
 
         Dock = DockStyle.Top;
         Height = 56;
@@ -111,6 +115,17 @@ public class PackageRowCard : Panel
             Font = new Font("Segoe UI", 8.25f, FontStyle.Bold)
         };
 
+        _btnUpdate = new ModernButton
+        {
+            Width = 108,
+            Height = 28,
+            BorderRadius = 6,
+            IconKind = IconKind.Download,
+            IconSize = 10,
+            Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
+            Visible = false
+        };
+
         _btnSwitch = new ModernButton
         {
             Text = "Active",
@@ -151,8 +166,14 @@ public class PackageRowCard : Panel
 
             if (!_pkg.IsInstalled(_appRoot))
             {
-                await StartDownloadAsync();
+                await RunPackageTransferAsync(isUpdate: false);
             }
+        };
+
+        _btnUpdate.Click += async (s, e) =>
+        {
+            if (_isDownloading || !_pkg.IsInstalled(_appRoot)) return;
+            await RunPackageTransferAsync(isUpdate: true);
         };
 
         _btnSwitch.Click += async (s, e) =>
@@ -210,6 +231,7 @@ public class PackageRowCard : Panel
         Controls.Add(_lblTag);
         Controls.Add(_lblStatus);
         Controls.Add(_btnAction);
+        Controls.Add(_btnUpdate);
         Controls.Add(_btnSwitch);
         Controls.Add(_btnDelete);
 
@@ -225,12 +247,14 @@ public class PackageRowCard : Panel
         if (_isDownloading)
         {
             _pill.Status = ServiceStatus.Starting;
+            _btnAction.Visible = true;
             _btnAction.Text = "Cancel";
             _btnAction.IconKind = IconKind.Stop;
             _btnAction.ShowBorder = true;
             _btnAction.NormalColor = ModernColors.Card;
             _btnAction.HoverColor = ModernColors.DangerBg;
             _btnAction.ForeColor = ModernColors.Danger;
+            _btnUpdate.Visible = false;
             _btnSwitch.Visible = false;
             _btnDelete.Visible = false;
             _lblStatus.Visible = true;
@@ -251,6 +275,30 @@ public class PackageRowCard : Panel
             _btnDelete.Visible = !active;
             _lblStatus.Visible = false;
             _lblTag.Visible = true;
+
+            bool hasPatch = _pkg.HasPatchUpdate(_appRoot, out var localVer, out var remoteVer, out bool isSec);
+            _lblTag.Text = !string.IsNullOrWhiteSpace(localVer)
+                ? $"v{localVer}  •  {_pkg.Tag}"
+                : $"{_pkg.Tag}  •  ~{_pkg.ApproximateSizeBytes / (1024 * 1024)} MB";
+
+            if (hasPatch)
+            {
+                string btnText = isSec ? $"Security {remoteVer}" : $"Update {remoteVer}";
+                _btnUpdate.Text = btnText;
+                _btnUpdate.Width = Math.Max(104, TextRenderer.MeasureText(btnText, _btnUpdate.Font).Width + 32);
+                _btnUpdate.NormalColor = isSec ? ModernColors.Danger : ModernColors.WarningBg;
+                _btnUpdate.HoverColor = isSec ? ModernColors.DangerHover : ModernColors.Warning;
+                _btnUpdate.ForeColor = isSec ? Color.White : ModernColors.Warning;
+                _btnUpdate.ShowBorder = !isSec;
+                _btnUpdate.BorderLineColor = ModernColors.Warning;
+                _btnUpdate.Visible = true;
+                _tip.SetToolTip(_btnUpdate, $"Update {_pkg.Name} from {localVer} to {remoteVer}" + (isSec ? " (Security Release)" : ""));
+            }
+            else
+            {
+                _btnUpdate.Visible = false;
+            }
+
             _tip.SetToolTip(_btnSwitch, active ? $"{_pkg.Name} is currently active" : $"Switch active runtime to {_pkg.Name}");
             if (!active) _tip.SetToolTip(_btnDelete, $"Uninstall {_pkg.Name} and delete files");
         }
@@ -264,10 +312,12 @@ public class PackageRowCard : Panel
             _btnAction.NormalColor = ModernColors.Primary;
             _btnAction.HoverColor = ModernColors.PrimaryHover;
             _btnAction.ForeColor = Color.White;
+            _btnUpdate.Visible = false;
             _btnSwitch.Visible = false;
             _btnDelete.Visible = false;
             _lblStatus.Visible = false;
             _lblTag.Visible = true;
+            _lblTag.Text = $"{_pkg.Tag}  •  ~{_pkg.ApproximateSizeBytes / (1024 * 1024)} MB";
             _tip.SetToolTip(_btnAction, $"Download and install {_pkg.Name}");
         }
 
@@ -294,6 +344,13 @@ public class PackageRowCard : Panel
             rightX = _btnSwitch.Left - 8;
         }
 
+        // Update button (Patch / Security)
+        if (_btnUpdate.Visible)
+        {
+            _btnUpdate.Location = new Point(rightX - _btnUpdate.Width, (cardH - _btnUpdate.Height) / 2);
+            rightX = _btnUpdate.Left - 8;
+        }
+
         // Action button (Install / Cancel)
         if (_btnAction.Visible)
         {
@@ -311,7 +368,7 @@ public class PackageRowCard : Panel
         _lblStatus.MaximumSize = new Size(maxTextW, 18);
     }
 
-    private async Task StartDownloadAsync()
+    private async Task RunPackageTransferAsync(bool isUpdate)
     {
         _isDownloading = true;
         _cts = new CancellationTokenSource();
@@ -329,7 +386,14 @@ public class PackageRowCard : Panel
             }
         });
 
-        bool success = await PackageDownloader.DownloadAndInstallAsync(_pkg, _appRoot, progress, _cts.Token);
+        Task<bool> ExecuteAsync() => isUpdate
+            ? PackageDownloader.UpdatePackageAsync(_pkg, _appRoot, progress, _cts.Token)
+            : PackageDownloader.DownloadAndInstallAsync(_pkg, _appRoot, progress, _cts.Token);
+
+        bool success = isUpdate && _onRunUpdateAsync != null
+            ? await _onRunUpdateAsync(_pkg, ExecuteAsync)
+            : await ExecuteAsync();
+
         _isDownloading = false;
 
         if (success)

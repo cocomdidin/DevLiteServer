@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 
 namespace DevLiteServer.Core.Downloader;
@@ -35,43 +36,7 @@ public static class PackageDownloader
         {
             progress?.Report(new PackageDownloadProgress(0, 0, pkg.ApproximateSizeBytes, "Connecting to official server..."));
 
-            using (var http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) })
-            {
-                http.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) DevLiteServer/1.0");
-
-                using var response = await http.GetAsync(pkg.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct);
-                response.EnsureSuccessStatusCode();
-
-                totalBytes = response.Content.Headers.ContentLength ?? pkg.ApproximateSizeBytes;
-
-                await using (var remoteStream = await response.Content.ReadAsStreamAsync(ct))
-                await using (var fileStream = new FileStream(tempZip, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true))
-                {
-                    byte[] buffer = new byte[81920];
-                    int read;
-                    var lastReport = DateTime.UtcNow;
-
-                    while ((read = await remoteStream.ReadAsync(buffer, ct)) > 0)
-                    {
-                        await fileStream.WriteAsync(buffer.AsMemory(0, read), ct);
-                        bytesReceived += read;
-
-                        if ((DateTime.UtcNow - lastReport).TotalMilliseconds >= 120 || bytesReceived == totalBytes)
-                        {
-                            lastReport = DateTime.UtcNow;
-                            double percent = totalBytes > 0 ? (double)bytesReceived / totalBytes * 100.0 : 0.0;
-                            double mbRecv = bytesReceived / (1024.0 * 1024.0);
-                            double mbTotal = totalBytes / (1024.0 * 1024.0);
-
-                            progress?.Report(new PackageDownloadProgress(
-                                percent,
-                                bytesReceived,
-                                totalBytes,
-                                $"Downloading {pkg.Name}... {mbRecv:F1} / {mbTotal:F1} MB ({percent:F0}%)"));
-                        }
-                    }
-                }
-            }
+            (bytesReceived, totalBytes) = await DownloadFileAsync(pkg, tempZip, progress, ct);
 
             // Extraction phase
             if (pkg.DownloadUrl.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
@@ -89,30 +54,10 @@ public static class PackageDownloader
             }
             else
             {
-                progress?.Report(new PackageDownloadProgress(100, bytesReceived, totalBytes, "Extracting package contents..."));
-
-                if (Directory.Exists(tempExtract)) Directory.Delete(tempExtract, true);
-                Directory.CreateDirectory(tempExtract);
-
-                await Task.Run(() => ZipFile.ExtractToDirectory(tempZip, tempExtract, overwriteFiles: true), ct);
-
-                // Cleanup zip immediately
-                if (File.Exists(tempZip)) File.Delete(tempZip);
+                await VerifySha256Async(tempZip, pkg.LatestSha256, bytesReceived, totalBytes, progress, ct);
+                string sourceExtractDir = await ExtractAndFlattenAsync(pkg, tempZip, tempExtract, bytesReceived, totalBytes, progress, ct);
 
                 if (!Directory.Exists(targetDir)) Directory.CreateDirectory(targetDir);
-
-                // Folder flattening: archives often contain a single root folder (e.g. pgsql, mysql-8.4..., node-v20...)
-                string[] subDirs = Directory.GetDirectories(tempExtract);
-                string sourceExtractDir = tempExtract;
-                if (Directory.GetFiles(tempExtract).Length == 0 && subDirs.Length == 1)
-                {
-                    sourceExtractDir = subDirs[0];
-                }
-                else if (pkg.Category.Equals("Node", StringComparison.OrdinalIgnoreCase) && subDirs.Length == 1 &&
-                    File.Exists(Path.Combine(subDirs[0], "node.exe")))
-                {
-                    sourceExtractDir = subDirs[0];
-                }
 
                 // Move files into targetDir
                 await Task.Run(() => CopyDirectoryContents(sourceExtractDir, targetDir), ct);
@@ -155,6 +100,249 @@ public static class PackageDownloader
             CleanupSafely(tempZip, tempExtract);
             return false;
         }
+    }
+
+    public static async Task<bool> UpdatePackageAsync(
+        PackageItem pkg,
+        string appRoot,
+        IProgress<PackageDownloadProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        string tempDir = Path.Combine(appRoot, "build", "temp_downloads");
+        if (!Directory.Exists(tempDir)) Directory.CreateDirectory(tempDir);
+
+        string tempZip = Path.Combine(tempDir, $"{pkg.Id}_patch_{Guid.NewGuid():N}.zip");
+        string tempExtract = Path.Combine(tempDir, $"extract_patch_{pkg.Id}_{Guid.NewGuid():N}");
+        string backupDir = Path.Combine(tempDir, $"backup_{pkg.Id}_{Guid.NewGuid():N}");
+        string targetDir = pkg.GetInstallDirectory(appRoot);
+
+        try
+        {
+            progress?.Report(new PackageDownloadProgress(0, 0, pkg.ApproximateSizeBytes, $"Downloading {pkg.Name} patch..."));
+
+            var (bytesReceived, totalBytes) = await DownloadFileAsync(pkg, tempZip, progress, ct);
+            await VerifySha256Async(tempZip, pkg.LatestSha256, bytesReceived, totalBytes, progress, ct);
+            string sourceExtractDir = await ExtractAndFlattenAsync(pkg, tempZip, tempExtract, bytesReceived, totalBytes, progress, ct);
+
+            bool isPhp = pkg.Category.Equals("PHP", StringComparison.OrdinalIgnoreCase);
+            string? backupIni = null;
+            string? backupExtDir = null;
+
+            if (isPhp && Directory.Exists(targetDir))
+            {
+                Directory.CreateDirectory(backupDir);
+                string existingIni = Path.Combine(targetDir, "php.ini");
+                if (File.Exists(existingIni))
+                {
+                    backupIni = Path.Combine(backupDir, "php.ini");
+                    File.Copy(existingIni, backupIni, overwrite: true);
+                }
+
+                string existingExt = Path.Combine(targetDir, "ext");
+                if (Directory.Exists(existingExt))
+                {
+                    backupExtDir = Path.Combine(backupDir, "ext");
+                    Directory.CreateDirectory(backupExtDir);
+                    foreach (var dll in Directory.GetFiles(existingExt, "*.dll"))
+                    {
+                        File.Copy(dll, Path.Combine(backupExtDir, Path.GetFileName(dll)), overwrite: true);
+                    }
+                }
+            }
+
+            progress?.Report(new PackageDownloadProgress(100, totalBytes, totalBytes, $"Applying {pkg.Name} patch..."));
+
+            if (Directory.Exists(targetDir))
+            {
+                try
+                {
+                    await Task.Run(() =>
+                    {
+                        foreach (var file in Directory.GetFiles(targetDir))
+                        {
+                            File.Delete(file);
+                        }
+                        foreach (var dir in Directory.GetDirectories(targetDir))
+                        {
+                            Directory.Delete(dir, true);
+                        }
+                    }, ct);
+                }
+                catch (Exception ex)
+                {
+                    throw new InvalidOperationException($"Cannot replace files in {targetDir} because some files are in use: {ex.Message}", ex);
+                }
+            }
+            else
+            {
+                Directory.CreateDirectory(targetDir);
+            }
+
+            await Task.Run(() => CopyDirectoryContents(sourceExtractDir, targetDir), ct);
+
+            if (isPhp)
+            {
+                string iniTarget = Path.Combine(targetDir, "php.ini");
+                if (!string.IsNullOrEmpty(backupIni) && File.Exists(backupIni))
+                {
+                    File.Copy(backupIni, iniTarget, overwrite: true);
+                }
+                else
+                {
+                    ConfigurePhpIni(targetDir);
+                }
+
+                if (!string.IsNullOrEmpty(backupExtDir) && Directory.Exists(backupExtDir))
+                {
+                    string targetExtDir = Path.Combine(targetDir, "ext");
+                    if (!Directory.Exists(targetExtDir)) Directory.CreateDirectory(targetExtDir);
+
+                    foreach (var dll in Directory.GetFiles(backupExtDir, "*.dll"))
+                    {
+                        string destDll = Path.Combine(targetExtDir, Path.GetFileName(dll));
+                        if (!File.Exists(destDll))
+                        {
+                            File.Copy(dll, destDll, overwrite: false);
+                        }
+                    }
+                }
+
+                EnsureOpCacheEnabled(iniTarget);
+                string? caBundlePath = await SslCertificateManager.EnsureCaBundleAsync(appRoot, ct: ct);
+                if (!string.IsNullOrEmpty(caBundlePath))
+                {
+                    EnsureCaBundleConfigured(iniTarget, caBundlePath);
+                }
+            }
+
+            CleanupSafely(tempZip, tempExtract);
+            try { if (Directory.Exists(backupDir)) Directory.Delete(backupDir, true); } catch { }
+
+            if (!pkg.IsInstalled(appRoot))
+            {
+                throw new InvalidOperationException($"Patch applied, but executable was not found in: {targetDir}");
+            }
+
+            string newVer = pkg.GetInstalledVersion(appRoot) ?? pkg.LatestVersion ?? "";
+            progress?.Report(new PackageDownloadProgress(100, totalBytes, totalBytes, $"{pkg.Name} updated to {newVer}.", IsCompleted: true));
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            progress?.Report(new PackageDownloadProgress(0, 0, 0, "Update cancelled.", HasError: true, ErrorMessage: "Cancelled by user."));
+            CleanupSafely(tempZip, tempExtract);
+            try { if (Directory.Exists(backupDir)) Directory.Delete(backupDir, true); } catch { }
+            return false;
+        }
+        catch (Exception ex)
+        {
+            progress?.Report(new PackageDownloadProgress(0, 0, 0, "Update failed.", HasError: true, ErrorMessage: ex.Message));
+            CleanupSafely(tempZip, tempExtract);
+            try { if (Directory.Exists(backupDir)) Directory.Delete(backupDir, true); } catch { }
+            return false;
+        }
+    }
+
+    private static async Task<(long bytesReceived, long totalBytes)> DownloadFileAsync(
+        PackageItem pkg,
+        string tempZip,
+        IProgress<PackageDownloadProgress>? progress,
+        CancellationToken ct)
+    {
+        long totalBytes = pkg.ApproximateSizeBytes;
+        long bytesReceived = 0;
+
+        using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+        http.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) DevLiteServer/1.0");
+
+        using var response = await http.GetAsync(pkg.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct);
+        response.EnsureSuccessStatusCode();
+
+        totalBytes = response.Content.Headers.ContentLength ?? pkg.ApproximateSizeBytes;
+
+        await using var remoteStream = await response.Content.ReadAsStreamAsync(ct);
+        await using var fileStream = new FileStream(tempZip, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
+
+        byte[] buffer = new byte[81920];
+        int read;
+        var lastReport = DateTime.UtcNow;
+
+        while ((read = await remoteStream.ReadAsync(buffer, ct)) > 0)
+        {
+            await fileStream.WriteAsync(buffer.AsMemory(0, read), ct);
+            bytesReceived += read;
+
+            if ((DateTime.UtcNow - lastReport).TotalMilliseconds >= 120 || bytesReceived == totalBytes)
+            {
+                lastReport = DateTime.UtcNow;
+                double percent = totalBytes > 0 ? (double)bytesReceived / totalBytes * 100.0 : 0.0;
+                double mbRecv = bytesReceived / (1024.0 * 1024.0);
+                double mbTotal = totalBytes / (1024.0 * 1024.0);
+
+                progress?.Report(new PackageDownloadProgress(
+                    percent,
+                    bytesReceived,
+                    totalBytes,
+                    $"Downloading {pkg.Name}... {mbRecv:F1} / {mbTotal:F1} MB ({percent:F0}%)"));
+            }
+        }
+
+        return (bytesReceived, totalBytes);
+    }
+
+    private static async Task VerifySha256Async(
+        string filePath,
+        string? expectedSha256,
+        long bytesReceived,
+        long totalBytes,
+        IProgress<PackageDownloadProgress>? progress,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(expectedSha256)) return;
+
+        progress?.Report(new PackageDownloadProgress(100, bytesReceived, totalBytes, "Verifying SHA256 checksum..."));
+        await using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true);
+        byte[] hash = await SHA256.HashDataAsync(stream, ct);
+        string actual = Convert.ToHexString(hash).ToLowerInvariant();
+        string expected = expectedSha256.Trim().ToLowerInvariant();
+
+        if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"Checksum verification failed (expected {expected[..12]}..., got {actual[..12]}...).");
+        }
+    }
+
+    private static async Task<string> ExtractAndFlattenAsync(
+        PackageItem pkg,
+        string tempZip,
+        string tempExtract,
+        long bytesReceived,
+        long totalBytes,
+        IProgress<PackageDownloadProgress>? progress,
+        CancellationToken ct)
+    {
+        progress?.Report(new PackageDownloadProgress(100, bytesReceived, totalBytes, "Extracting package contents..."));
+
+        if (Directory.Exists(tempExtract)) Directory.Delete(tempExtract, true);
+        Directory.CreateDirectory(tempExtract);
+
+        await Task.Run(() => ZipFile.ExtractToDirectory(tempZip, tempExtract, overwriteFiles: true), ct);
+
+        if (File.Exists(tempZip)) File.Delete(tempZip);
+
+        string[] subDirs = Directory.GetDirectories(tempExtract);
+        string sourceExtractDir = tempExtract;
+        if (Directory.GetFiles(tempExtract).Length == 0 && subDirs.Length == 1)
+        {
+            sourceExtractDir = subDirs[0];
+        }
+        else if (pkg.Category.Equals("Node", StringComparison.OrdinalIgnoreCase) && subDirs.Length == 1 &&
+            File.Exists(Path.Combine(subDirs[0], "node.exe")))
+        {
+            sourceExtractDir = subDirs[0];
+        }
+
+        return sourceExtractDir;
     }
 
     public static async Task<bool> UninstallPackageAsync(PackageItem pkg, string appRoot)

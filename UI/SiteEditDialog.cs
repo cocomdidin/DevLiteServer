@@ -530,10 +530,9 @@ public class SiteEditDialog : Form
             }
         }
 
-        // Determine if external (outside /www)
-        string wwwRoot = Path.GetFullPath(Path.Combine(_appRoot, "www"));
+        // Determine if external (outside auto-discovered /www root sites)
         string normPath = Path.GetFullPath(path);
-        bool isExternal = !normPath.StartsWith(wwwRoot, StringComparison.OrdinalIgnoreCase);
+        bool isExternal = !VirtualHostManager.IsAutoDiscoveredWwwSitePath(_appRoot, normPath);
 
         var site = _existingSite ?? new SiteItem();
         site.Name = Path.GetFileName(normPath);

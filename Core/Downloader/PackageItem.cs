@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Text.RegularExpressions;
+
 namespace DevLiteServer.Core.Downloader;
 
 public class PackageItem
@@ -10,6 +13,9 @@ public class PackageItem
     public string DownloadUrl { get; set; } = "";
     public string FolderName { get; set; } = ""; // folder inside bin/php, bin/nodejs, or service folder
     public long ApproximateSizeBytes { get; set; }
+    public string? LatestVersion { get; set; }
+    public string? LatestSha256 { get; set; }
+    public List<string> SecurityVersions { get; set; } = [];
 
     public string GetInstallDirectory(string appRoot)
     {
@@ -97,5 +103,77 @@ public class PackageItem
                    Id.Equals(config.ActiveNode, StringComparison.OrdinalIgnoreCase);
         }
         return false;
+    }
+
+    public string? GetInstalledVersion(string appRoot)
+    {
+        if (!IsInstalled(appRoot)) return null;
+
+        string dir = GetInstallDirectory(appRoot);
+        string? exePath = null;
+
+        if (Category.Equals("PHP", StringComparison.OrdinalIgnoreCase))
+        {
+            string phpExe = Path.Combine(dir, "php.exe");
+            string phpCgi = Path.Combine(dir, "php-cgi.exe");
+            exePath = File.Exists(phpExe) ? phpExe : (File.Exists(phpCgi) ? phpCgi : null);
+        }
+        else if (Category.Equals("Node", StringComparison.OrdinalIgnoreCase))
+        {
+            string nodeExe = Path.Combine(dir, "node.exe");
+            if (File.Exists(nodeExe)) exePath = nodeExe;
+        }
+
+        if (exePath == null) return null;
+
+        try
+        {
+            var info = FileVersionInfo.GetVersionInfo(exePath);
+            string? raw = !string.IsNullOrWhiteSpace(info.ProductVersion)
+                ? info.ProductVersion
+                : info.FileVersion;
+
+            if (!string.IsNullOrWhiteSpace(raw))
+            {
+                var m = Regex.Match(raw, @"(\d+\.\d+\.\d+)");
+                if (m.Success) return m.Groups[1].Value;
+            }
+        }
+        catch { }
+
+        return null;
+    }
+
+    public bool HasPatchUpdate(string appRoot, out string? installedVersion, out string? latestVersion, out bool isSecurityUpdate)
+    {
+        installedVersion = GetInstalledVersion(appRoot);
+        latestVersion = LatestVersion;
+        isSecurityUpdate = false;
+
+        if (string.IsNullOrWhiteSpace(installedVersion) || string.IsNullOrWhiteSpace(latestVersion))
+        {
+            return false;
+        }
+
+        if (!Version.TryParse(installedVersion, out var localVer) || !Version.TryParse(latestVersion, out var remoteVer))
+        {
+            return false;
+        }
+
+        if (remoteVer <= localVer)
+        {
+            return false;
+        }
+
+        foreach (var secStr in SecurityVersions)
+        {
+            if (Version.TryParse(secStr, out var secVer) && secVer > localVer && secVer <= remoteVer)
+            {
+                isSecurityUpdate = true;
+                break;
+            }
+        }
+
+        return true;
     }
 }

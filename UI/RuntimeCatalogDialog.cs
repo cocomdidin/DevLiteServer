@@ -149,6 +149,7 @@ public class RuntimeCatalogDialog : Form
             }
             else
             {
+                await PackageCatalog.RefreshNodeReleasesAsync();
                 packages = PackageCatalog.GetNodePackages();
             }
         }

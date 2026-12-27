@@ -150,7 +150,7 @@ public class DnsServer : IDisposable
         return (sb.ToString(), qtype, offset);
     }
 
-    private static bool IsLocalDomain(string domain)
+    public static bool IsLocalDomain(string domain)
     {
         if (string.IsNullOrWhiteSpace(domain)) return false;
         string lower = domain.Trim().ToLowerInvariant();

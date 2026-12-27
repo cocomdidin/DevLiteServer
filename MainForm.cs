@@ -43,6 +43,8 @@ public partial class MainForm : Form
 
     // Sites Page dynamic container
     private FlowLayoutPanel _pnlSitesContainer = null!;
+    private ModernButton? _btnSyncDomains;
+    private Action? _updateDomainSyncButtonState;
     private FlowLayoutPanel _pnlWorkersContainer = null!;
     private readonly Dictionary<string, WorkerLogsDialog> _openWorkerLogs = new(StringComparer.OrdinalIgnoreCase);
     private Panel _pnlPhpPackages = null!;
@@ -587,8 +589,12 @@ public partial class MainForm : Form
                     await _nginx.RestartAsync();
                 }
                 RefreshSitesList();
-                lblStatusText.Text = $"Site '{dlg.ResultSite.Domain}' configured.";
-                lblStatusText.ForeColor = ModernColors.Success;
+                bool synced = await EnsureDomainResolutionAsync(targetDomain: dlg.ResultSite.Domain, manualTrigger: false);
+                if (synced)
+                {
+                    lblStatusText.Text = $"Site '{dlg.ResultSite.Domain}' configured and ready.";
+                    lblStatusText.ForeColor = ModernColors.Success;
+                }
             }
         };
 
@@ -698,86 +704,10 @@ public partial class MainForm : Form
 
         UpdateDomainSyncButtonState();
         DnsServer.Instance.StatusChanged += _ => UpdateDomainSyncButtonState();
+        _btnSyncDomains = btnSyncDomains;
+        _updateDomainSyncButtonState = UpdateDomainSyncButtonState;
 
-        btnSyncDomains.Click += async (s, e) =>
-        {
-            btnSyncDomains.Enabled = false;
-
-            try
-            {
-                // Step 1: Check if Zero-UAC local DNS is already fully active
-                if (DnsServer.IsZeroUacActive)
-                {
-                    lblStatusText.Text = "Local DNS active (Zero-UAC). All *.test domains resolve dynamically.";
-                    lblStatusText.ForeColor = ModernColors.Success;
-                    UpdateDomainSyncButtonState();
-                    return;
-                }
-
-                // Step 2: Ensure local DNS server is started if enabled in config
-                if (!DnsServer.Instance.IsRunning)
-                {
-                    if (DnsServer.Instance.Start())
-                    {
-                        _config.EnableLocalDns = true;
-                        ConfigManager.Save(Path.Combine(_appRoot, "config.ini"), _config);
-                    }
-                }
-
-                // Step 3: If DNS server is running, offer 1-click Windows DNS configuration (once)
-                if (DnsServer.Instance.IsRunning && !DnsServer.IsWindowsDnsConfigured())
-                {
-                    var askDns = MessageBox.Show(this,
-                        "Enable Zero-UAC DNS mode?\n\nThis configures your network adapter to route *.test domains automatically via DevLite's Micro DNS server (UAC prompt once, no hosts file edits needed ever again).\n\nClick 'Yes' to enable Zero-UAC DNS, or 'No' to fallback to Windows hosts file sync.",
-                        "Domain Resolution Setup",
-                        MessageBoxButtons.YesNo,
-                        MessageBoxIcon.Question);
-
-                    if (askDns == DialogResult.Yes)
-                    {
-                        lblStatusText.Text = "Configuring Windows DNS for Zero-UAC mode...";
-                        lblStatusText.ForeColor = ModernColors.Primary;
-                        bool configured = await DnsServer.ConfigureWindowsDnsAsync(true);
-                        if (configured && DnsServer.IsWindowsDnsConfigured())
-                        {
-                            lblStatusText.Text = "Zero-UAC DNS enabled! All *.test domains resolve instantly without hosts sync.";
-                            lblStatusText.ForeColor = ModernColors.Success;
-                            UpdateDomainSyncButtonState();
-                            return;
-                        }
-                        else
-                        {
-                            lblStatusText.Text = "DNS adapter setup bypassed or failed. Falling back to hosts file sync...";
-                            lblStatusText.ForeColor = ModernColors.Warning;
-                        }
-                    }
-                }
-
-                // Step 4: Fallback to hosts file sync
-                lblStatusText.Text = "Syncing *.test virtual domains to Windows hosts file (fallback)...";
-                lblStatusText.ForeColor = ModernColors.Primary;
-                bool ok = await VirtualHostManager.SyncHostsFileBatchAsync(_appRoot);
-                if (ok)
-                {
-                    lblStatusText.Text = "Windows hosts file synced with all *.test domains.";
-                    lblStatusText.ForeColor = ModernColors.Success;
-                    if (_nginx.Status == ServiceStatus.Running)
-                    {
-                        await _nginx.RestartAsync();
-                    }
-                }
-                else
-                {
-                    lblStatusText.Text = "Hosts sync canceled or failed.";
-                    lblStatusText.ForeColor = ModernColors.Warning;
-                }
-            }
-            finally
-            {
-                btnSyncDomains.Enabled = true;
-                UpdateDomainSyncButtonState();
-            }
-        };
+        btnSyncDomains.Click += async (s, e) => await EnsureDomainResolutionAsync(manualTrigger: true);
 
         // Row 2: VHost Ports configuration bar
         var lblPortsTag = new Label
@@ -1348,8 +1278,13 @@ public partial class MainForm : Form
                     await _nginx.RestartAsync();
                 }
                 RefreshSitesList();
-                lblStatusText.Text = $"Site '{site.Domain}' updated.";
-                lblStatusText.ForeColor = ModernColors.Success;
+                string updatedDomain = dlg.ResultSite?.Domain ?? site.Domain;
+                bool synced = await EnsureDomainResolutionAsync(targetDomain: updatedDomain, manualTrigger: false);
+                if (synced)
+                {
+                    lblStatusText.Text = $"Site '{updatedDomain}' updated.";
+                    lblStatusText.ForeColor = ModernColors.Success;
+                }
             }
         };
         tip.SetToolTip(btnEdit, $"Edit settings for {site.Domain}");
@@ -1646,6 +1581,18 @@ public partial class MainForm : Form
             Location = new Point(0, 8),
             AutoSize = true
         };
+        var btnCheckPhpUpdates = new ModernButton
+        {
+            Text = "Check Updates",
+            Width = 112,
+            Height = 28,
+            BorderRadius = 6,
+            NormalColor = ModernColors.Card,
+            HoverColor = ModernColors.SurfaceHover,
+            ForeColor = ModernColors.TextPrimary,
+            ShowBorder = true,
+            Font = new Font("Segoe UI", 8.25f, FontStyle.Bold)
+        };
         var btnAddPhp = new ModernButton
         {
             Text = "+ Install Version",
@@ -1661,11 +1608,12 @@ public partial class MainForm : Form
         void LayoutPhpPacksHeader()
         {
             btnAddPhp.Location = new Point(pnlPhpPacksHeader.ClientSize.Width - btnAddPhp.Width - 2, 4);
+            btnCheckPhpUpdates.Location = new Point(btnAddPhp.Left - btnCheckPhpUpdates.Width - 8, 4);
         }
         pnlPhpPacksHeader.Resize += (s, e) => LayoutPhpPacksHeader();
         LayoutPhpPacksHeader();
 
-        pnlPhpPacksHeader.Controls.AddRange([lblPhpPacks, btnAddPhp]);
+        pnlPhpPacksHeader.Controls.AddRange([lblPhpPacks, btnCheckPhpUpdates, btnAddPhp]);
 
         _pnlPhpPackages = new Panel
         {
@@ -1700,13 +1648,60 @@ public partial class MainForm : Form
                     _appRoot,
                     _config,
                     onChanged: () => RefreshPhpPackagesList(),
-                    onSwitchAsync: async p => await SwitchActivePhpAsync(p.FolderName)
+                    onSwitchAsync: async p => await SwitchActivePhpAsync(p.FolderName),
+                    onRunUpdateAsync: async (p, runUpdate) =>
+                    {
+                        bool wasRunning = _php.Status == ServiceStatus.Running;
+                        if (wasRunning)
+                        {
+                            await _php.StopAsync();
+                        }
+                        try
+                        {
+                            bool ok = await runUpdate();
+                            if (ok)
+                            {
+                                UpdatePhpBannerText();
+                                RefreshPhpVersionsCombo();
+                                lblStatusText.Text = $"{p.Name} patched to {p.GetInstalledVersion(_appRoot) ?? p.LatestVersion}.";
+                            }
+                            return ok;
+                        }
+                        finally
+                        {
+                            if (wasRunning)
+                            {
+                                await _php.StartAsync();
+                            }
+                        }
+                    }
                 );
                 cards.Add(card);
             }
             cards.Reverse();
             _pnlPhpPackages.Controls.AddRange(cards.ToArray());
         }
+
+        btnCheckPhpUpdates.Click += async (s, e) =>
+        {
+            btnCheckPhpUpdates.Enabled = false;
+            btnCheckPhpUpdates.Text = "Checking...";
+            try
+            {
+                await PackageCatalog.RefreshPhpReleasesAsync(force: true);
+                RefreshPhpPackagesList();
+                int count = PackageCatalog.GetPhpPackages()
+                    .Count(p => p.IsInstalled(_appRoot) && p.HasPatchUpdate(_appRoot, out _, out _, out _));
+                lblStatusText.Text = count > 0
+                    ? $"PHP patch updates available for {count} runtime(s)."
+                    : "All installed PHP runtimes are up to date.";
+            }
+            finally
+            {
+                btnCheckPhpUpdates.Text = "Check Updates";
+                btnCheckPhpUpdates.Enabled = true;
+            }
+        };
 
         btnAddPhp.Click += (s, e) =>
         {
@@ -2197,6 +2192,18 @@ public partial class MainForm : Form
             Location = new Point(0, 8),
             AutoSize = true
         };
+        var btnCheckNodeUpdates = new ModernButton
+        {
+            Text = "Check Updates",
+            Width = 112,
+            Height = 28,
+            BorderRadius = 6,
+            NormalColor = ModernColors.Card,
+            HoverColor = ModernColors.SurfaceHover,
+            ForeColor = ModernColors.TextPrimary,
+            ShowBorder = true,
+            Font = new Font("Segoe UI", 8.25f, FontStyle.Bold)
+        };
         var btnAddNode = new ModernButton
         {
             Text = "+ Install Version",
@@ -2212,11 +2219,12 @@ public partial class MainForm : Form
         void LayoutNodePacksHeader()
         {
             btnAddNode.Location = new Point(pnlNodePacksHeader.ClientSize.Width - btnAddNode.Width - 2, 4);
+            btnCheckNodeUpdates.Location = new Point(btnAddNode.Left - btnCheckNodeUpdates.Width - 8, 4);
         }
         pnlNodePacksHeader.Resize += (s, e) => LayoutNodePacksHeader();
         LayoutNodePacksHeader();
 
-        pnlNodePacksHeader.Controls.AddRange([lblNodePacks, btnAddNode]);
+        pnlNodePacksHeader.Controls.AddRange([lblNodePacks, btnCheckNodeUpdates, btnAddNode]);
 
         _pnlNodePackages = new Panel
         {
@@ -2271,6 +2279,27 @@ public partial class MainForm : Form
             cards.Reverse();
             _pnlNodePackages.Controls.AddRange(cards.ToArray());
         }
+
+        btnCheckNodeUpdates.Click += async (s, e) =>
+        {
+            btnCheckNodeUpdates.Enabled = false;
+            btnCheckNodeUpdates.Text = "Checking...";
+            try
+            {
+                await PackageCatalog.RefreshNodeReleasesAsync(force: true);
+                RefreshNodePackagesList();
+                int count = PackageCatalog.GetNodePackages()
+                    .Count(p => p.IsInstalled(_appRoot) && p.HasPatchUpdate(_appRoot, out _, out _, out _));
+                lblStatusText.Text = count > 0
+                    ? $"Node.js patch updates available for {count} runtime(s)."
+                    : "All installed Node.js runtimes are up to date.";
+            }
+            finally
+            {
+                btnCheckNodeUpdates.Text = "Check Updates";
+                btnCheckNodeUpdates.Enabled = true;
+            }
+        };
 
         btnAddNode.Click += (s, e) =>
         {
@@ -4747,6 +4776,94 @@ public partial class MainForm : Form
         notifyIcon.ContextMenuStrip = trayMenu;
     }
 
+    private async Task<bool> EnsureDomainResolutionAsync(string? targetDomain = null, bool manualTrigger = false)
+    {
+        if (_btnSyncDomains != null)
+        {
+            _btnSyncDomains.Enabled = false;
+        }
+
+        try
+        {
+            bool isLocalDomain = string.IsNullOrWhiteSpace(targetDomain) || DnsServer.IsLocalDomain(targetDomain);
+            bool domainHandledByZeroUac = DnsServer.IsZeroUacActive && isLocalDomain;
+
+            if (!manualTrigger)
+            {
+                if (domainHandledByZeroUac) return true;
+                if (!VirtualHostManager.NeedsHostsSync(_appRoot)) return true;
+            }
+            else if (DnsServer.IsZeroUacActive && !VirtualHostManager.NeedsHostsSync(_appRoot))
+            {
+                lblStatusText.Text = "Local DNS active (Zero-UAC). All *.test domains resolve dynamically.";
+                lblStatusText.ForeColor = ModernColors.Success;
+                return true;
+            }
+
+            if (!DnsServer.IsZeroUacActive && !DnsServer.Instance.IsRunning)
+            {
+                if (DnsServer.Instance.Start())
+                {
+                    _config.EnableLocalDns = true;
+                    ConfigManager.Save(Path.Combine(_appRoot, "config.ini"), _config);
+                }
+            }
+
+            if (DnsServer.Instance.IsRunning && !DnsServer.IsWindowsDnsConfigured() && isLocalDomain)
+            {
+                var askDns = MessageBox.Show(this,
+                    "Enable Zero-UAC DNS mode?\n\nThis configures your network adapter to route *.test domains automatically via DevLite's Micro DNS server (UAC prompt once, no hosts file edits needed ever again).\n\nClick 'Yes' to enable Zero-UAC DNS, or 'No' to fallback to Windows hosts file sync.",
+                    "Domain Resolution Setup",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question);
+
+                if (askDns == DialogResult.Yes)
+                {
+                    lblStatusText.Text = "Configuring Windows DNS for Zero-UAC mode...";
+                    lblStatusText.ForeColor = ModernColors.Primary;
+                    bool configured = await DnsServer.ConfigureWindowsDnsAsync(true);
+                    if (configured && DnsServer.IsWindowsDnsConfigured())
+                    {
+                        lblStatusText.Text = "Zero-UAC DNS enabled! All *.test domains resolve instantly without hosts sync.";
+                        lblStatusText.ForeColor = ModernColors.Success;
+                        if (isLocalDomain) return true;
+                    }
+                    else
+                    {
+                        lblStatusText.Text = "DNS adapter setup bypassed or failed. Falling back to hosts file sync...";
+                        lblStatusText.ForeColor = ModernColors.Warning;
+                    }
+                }
+            }
+
+            lblStatusText.Text = "Syncing virtual domains to Windows hosts file...";
+            lblStatusText.ForeColor = ModernColors.Primary;
+            bool ok = await VirtualHostManager.SyncHostsFileBatchAsync(_appRoot);
+            if (ok)
+            {
+                lblStatusText.Text = "Windows hosts file synced with all virtual domains.";
+                lblStatusText.ForeColor = ModernColors.Success;
+                if (manualTrigger && _nginx.Status == ServiceStatus.Running)
+                {
+                    await _nginx.RestartAsync();
+                }
+                return true;
+            }
+
+            lblStatusText.Text = "Domain sync canceled or failed. Click 'Sync Domains' to retry.";
+            lblStatusText.ForeColor = ModernColors.Warning;
+            return false;
+        }
+        finally
+        {
+            if (_btnSyncDomains != null)
+            {
+                _btnSyncDomains.Enabled = true;
+            }
+            _updateDomainSyncButtonState?.Invoke();
+        }
+    }
+
     private async Task StartAllServicesAsync()
     {
         btnStartAll.Enabled = false;
@@ -4989,6 +5106,13 @@ public partial class MainForm : Form
         }
     }
 
+    private static bool IsDevelopmentMode =>
+#if DEBUG
+        true;
+#else
+        Debugger.IsAttached;
+#endif
+
     private async void BtnCheckUpdates_Click(object? sender, EventArgs e)
     {
         await CheckForUpdatesAsync(manual: true);
@@ -5006,72 +5130,108 @@ public partial class MainForm : Form
         try
         {
             var updateInfo = await UpdateChecker.CheckForUpdatesAsync();
-            if (updateInfo == null)
+            if (IsDisposed) return;
+
+            if (InvokeRequired)
             {
-                if (manual)
+                if (!IsHandleCreated) return;
+                var tcs = new TaskCompletionSource<bool>();
+                BeginInvoke(new Action(async () =>
                 {
-                    lblStatusText.Text = "Could not reach update server. Check internet connection.";
-                    lblStatusText.ForeColor = ModernColors.Warning;
-                    MessageBox.Show(
-                        this,
-                        "Could not check for updates. Please check your internet connection.",
-                        "Check for Updates",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Warning
-                    );
-                }
-                return;
+                    try
+                    {
+                        await HandleUpdateInfoOnUiThreadAsync(updateInfo, manual);
+                        tcs.TrySetResult(true);
+                    }
+                    catch (Exception ex)
+                    {
+                        tcs.TrySetException(ex);
+                    }
+                }));
+                await tcs.Task;
             }
-
-            if (!updateInfo.IsUpdateAvailable)
+            else
             {
-                if (manual)
-                {
-                    lblStatusText.Text = $"Up to date! Running latest v{updateInfo.CurrentVersion}";
-                    lblStatusText.ForeColor = ModernColors.Success;
-                    MessageBox.Show(
-                        this,
-                        $"You are running the latest version (v{updateInfo.CurrentVersion}).",
-                        "Up to Date",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Information
-                    );
-                }
-                return;
-            }
-
-            // Update is available! Prompt user
-            lblStatusText.Text = $"Update available: v{updateInfo.LatestVersion}";
-            lblStatusText.ForeColor = ModernColors.Warning;
-
-            using var dialog = new UpdateDialog(updateInfo, async () =>
-            {
-                await StopAllServicesAsync();
-                _job.Dispose();
-            });
-            if (dialog.ShowDialog(this) == DialogResult.OK)
-            {
-                lblStatusText.Text = "Stopping all services before installing update...";
-                await StopAllServicesAsync();
-                _job.Dispose();
-                notifyIcon.Visible = false;
-                Application.Exit();
+                await HandleUpdateInfoOnUiThreadAsync(updateInfo, manual);
             }
         }
         catch (Exception ex)
         {
-            if (manual)
+            if (manual && !IsDisposed)
             {
-                lblStatusText.Text = $"Update check failed: {ex.Message}";
-                lblStatusText.ForeColor = ModernColors.Danger;
+                void ShowErr()
+                {
+                    lblStatusText.Text = $"Update check failed: {ex.Message}";
+                    lblStatusText.ForeColor = ModernColors.Danger;
+                }
+                if (InvokeRequired && IsHandleCreated) BeginInvoke(ShowErr);
+                else ShowErr();
             }
         }
         finally
         {
+            if (manual && !IsDisposed)
+            {
+                if (InvokeRequired && IsHandleCreated) BeginInvoke(() => Cursor = Cursors.Default);
+                else Cursor = Cursors.Default;
+            }
+        }
+    }
+
+    private async Task HandleUpdateInfoOnUiThreadAsync(UpdateInfo? updateInfo, bool manual)
+    {
+        if (IsDisposed) return;
+
+        if (updateInfo == null)
+        {
             if (manual)
             {
-                Cursor = Cursors.Default;
+                lblStatusText.Text = "Could not reach update server. Check internet connection.";
+                lblStatusText.ForeColor = ModernColors.Warning;
+                MessageBox.Show(
+                    this,
+                    "Could not check for updates. Please check your internet connection.",
+                    "Check for Updates",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning
+                );
             }
+            return;
+        }
+
+        if (!updateInfo.IsUpdateAvailable)
+        {
+            if (manual)
+            {
+                lblStatusText.Text = $"Up to date! Running latest v{updateInfo.CurrentVersion}";
+                lblStatusText.ForeColor = ModernColors.Success;
+                MessageBox.Show(
+                    this,
+                    $"You are running the latest version (v{updateInfo.CurrentVersion}).",
+                    "Up to Date",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information
+                );
+            }
+            return;
+        }
+
+        // Update is available! Prompt user
+        lblStatusText.Text = $"Update available: v{updateInfo.LatestVersion}";
+        lblStatusText.ForeColor = ModernColors.Warning;
+
+        using var dialog = new UpdateDialog(updateInfo, async () =>
+        {
+            await StopAllServicesAsync();
+            _job.Dispose();
+        });
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+        {
+            lblStatusText.Text = "Stopping all services before installing update...";
+            await StopAllServicesAsync();
+            _job.Dispose();
+            notifyIcon.Visible = false;
+            Application.Exit();
         }
     }
 
@@ -5106,7 +5266,21 @@ public partial class MainForm : Form
             _ = Task.Run(async () =>
             {
                 await Task.Delay(3000);
-                await CheckForUpdatesAsync(manual: false);
+                await PackageCatalog.RefreshAllRuntimeReleasesAsync(force: false);
+
+                if (!IsDisposed && IsHandleCreated)
+                {
+                    BeginInvoke(new Action(async () =>
+                    {
+                        _refreshPhpPackages?.Invoke();
+                        _refreshNodePackages?.Invoke();
+
+                        if (!IsDevelopmentMode)
+                        {
+                            await CheckForUpdatesAsync(manual: false);
+                        }
+                    }));
+                }
             });
         }
     }

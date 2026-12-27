@@ -4,6 +4,10 @@ namespace DevLiteServer.Core.Downloader;
 
 public static class PackageCatalog
 {
+    private static readonly TimeSpan CacheTtl = TimeSpan.FromHours(6);
+    private static DateTime _lastPhpRefreshUtc = DateTime.MinValue;
+    private static DateTime _lastNodeRefreshUtc = DateTime.MinValue;
+
     private static readonly List<PackageItem> DefaultPhpPackages =
     [
         new PackageItem
@@ -14,7 +18,8 @@ public static class PackageCatalog
             Tag = "Current Release (NTS x64)",
             DownloadUrl = "https://windows.php.net/downloads/releases/php-8.6.1-nts-Win32-vs18-x64.zip",
             FolderName = "php-8.6",
-            ApproximateSizeBytes = 39_600_000
+            ApproximateSizeBytes = 39_600_000,
+            LatestVersion = "8.6.1"
         },
         new PackageItem
         {
@@ -24,7 +29,8 @@ public static class PackageCatalog
             Tag = "Active Support (NTS x64)",
             DownloadUrl = "https://windows.php.net/downloads/releases/php-8.5.14-nts-Win32-vs17-x64.zip",
             FolderName = "php-8.5",
-            ApproximateSizeBytes = 36_400_000
+            ApproximateSizeBytes = 36_400_000,
+            LatestVersion = "8.5.14"
         },
         new PackageItem
         {
@@ -34,7 +40,8 @@ public static class PackageCatalog
             Tag = "Active Support (NTS x64)",
             DownloadUrl = "https://windows.php.net/downloads/releases/php-8.4.4-nts-Win32-vs17-x64.zip",
             FolderName = "php-8.4",
-            ApproximateSizeBytes = 32_500_000
+            ApproximateSizeBytes = 32_500_000,
+            LatestVersion = "8.4.4"
         },
         new PackageItem
         {
@@ -44,7 +51,8 @@ public static class PackageCatalog
             Tag = "Active Support (NTS x64)",
             DownloadUrl = "https://windows.php.net/downloads/releases/php-8.3.17-nts-Win32-vs16-x64.zip",
             FolderName = "php-8.3",
-            ApproximateSizeBytes = 31_800_000
+            ApproximateSizeBytes = 31_800_000,
+            LatestVersion = "8.3.17"
         },
         new PackageItem
         {
@@ -54,7 +62,8 @@ public static class PackageCatalog
             Tag = "Security Fixes (NTS x64)",
             DownloadUrl = "https://windows.php.net/downloads/releases/php-8.2.28-nts-Win32-vs16-x64.zip",
             FolderName = "php-8.2",
-            ApproximateSizeBytes = 31_200_000
+            ApproximateSizeBytes = 31_200_000,
+            LatestVersion = "8.2.28"
         },
         new PackageItem
         {
@@ -64,7 +73,8 @@ public static class PackageCatalog
             Tag = "Security Fixes (NTS x64)",
             DownloadUrl = "https://windows.php.net/downloads/releases/archives/php-8.1.31-nts-Win32-vs16-x64.zip",
             FolderName = "php-8.1",
-            ApproximateSizeBytes = 30_500_000
+            ApproximateSizeBytes = 30_500_000,
+            LatestVersion = "8.1.31"
         },
         new PackageItem
         {
@@ -74,7 +84,8 @@ public static class PackageCatalog
             Tag = "Legacy EOL (NTS x64)",
             DownloadUrl = "https://windows.php.net/downloads/releases/archives/php-7.4.33-nts-Win32-vc15-x64.zip",
             FolderName = "php-7.4",
-            ApproximateSizeBytes = 25_800_000
+            ApproximateSizeBytes = 25_800_000,
+            LatestVersion = "7.4.33"
         }
     ];
 
@@ -88,7 +99,8 @@ public static class PackageCatalog
             Tag = "Current Release (v24.x x64)",
             DownloadUrl = "https://nodejs.org/dist/v24.2.0/node-v24.2.0-win-x64.zip",
             FolderName = "node-v24",
-            ApproximateSizeBytes = 36_000_000
+            ApproximateSizeBytes = 36_000_000,
+            LatestVersion = "24.2.0"
         },
         new PackageItem
         {
@@ -98,7 +110,8 @@ public static class PackageCatalog
             Tag = "Active LTS (Jod x64)",
             DownloadUrl = "https://nodejs.org/dist/v22.14.0/node-v22.14.0-win-x64.zip",
             FolderName = "node-v22",
-            ApproximateSizeBytes = 35_200_000
+            ApproximateSizeBytes = 35_200_000,
+            LatestVersion = "22.14.0"
         },
         new PackageItem
         {
@@ -108,7 +121,8 @@ public static class PackageCatalog
             Tag = "Maintenance LTS (Iron x64)",
             DownloadUrl = "https://nodejs.org/dist/v20.18.3/node-v20.18.3-win-x64.zip",
             FolderName = "node-v20",
-            ApproximateSizeBytes = 32_800_000
+            ApproximateSizeBytes = 32_800_000,
+            LatestVersion = "20.18.3"
         },
         new PackageItem
         {
@@ -118,7 +132,8 @@ public static class PackageCatalog
             Tag = "Maintenance (v18.x x64)",
             DownloadUrl = "https://nodejs.org/dist/v18.20.7/node-v18.20.7-win-x64.zip",
             FolderName = "node-v18",
-            ApproximateSizeBytes = 28_400_000
+            ApproximateSizeBytes = 28_400_000,
+            LatestVersion = "18.20.7"
         }
     ];
 
@@ -227,11 +242,16 @@ public static class PackageCatalog
     /// Attempts to query official windows.php.net releases.json to refresh
     /// latest patch versions dynamically if internet connectivity is available.
     /// </summary>
-    public static async Task RefreshPhpReleasesAsync()
+    public static async Task RefreshPhpReleasesAsync(bool force = false)
     {
+        if (!force && (DateTime.UtcNow - _lastPhpRefreshUtc) < CacheTtl)
+        {
+            return;
+        }
+
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
             http.DefaultRequestHeaders.Add("User-Agent", "DevLiteServer/1.0");
 
             string json = await http.GetStringAsync("https://windows.php.net/downloads/releases/releases.json");
@@ -242,6 +262,15 @@ public static class PackageCatalog
                 string majorMinor = property.Name; // e.g. "8.4", "8.3"
                 var match = DefaultPhpPackages.FirstOrDefault(p => p.Id == $"php-{majorMinor}");
                 if (match == null) continue;
+
+                if (property.Value.TryGetProperty("version", out var verProp))
+                {
+                    string? ver = verProp.GetString();
+                    if (!string.IsNullOrWhiteSpace(ver))
+                    {
+                        match.LatestVersion = ver.Trim();
+                    }
+                }
 
                 // Look for nts x64 build
                 foreach (var buildProp in property.Value.EnumerateObject())
@@ -257,13 +286,100 @@ public static class PackageCatalog
                                 match.DownloadUrl = $"https://windows.php.net/downloads/releases/{zipFile}";
                             }
                         }
+                        if (zipObj.TryGetProperty("sha256", out var shaProp))
+                        {
+                            string? sha = shaProp.GetString();
+                            if (!string.IsNullOrWhiteSpace(sha))
+                            {
+                                match.LatestSha256 = sha.Trim();
+                            }
+                        }
                     }
                 }
             }
+
+            _lastPhpRefreshUtc = DateTime.UtcNow;
         }
         catch
         {
             // Silently retain built-in verified default URLs
         }
     }
+
+    /// <summary>
+    /// Queries official nodejs.org/dist/index.json to refresh latest patch versions
+    /// and security release flags for each Node.js major line.
+    /// </summary>
+    public static async Task RefreshNodeReleasesAsync(bool force = false)
+    {
+        if (!force && (DateTime.UtcNow - _lastNodeRefreshUtc) < CacheTtl)
+        {
+            return;
+        }
+
+        try
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+            http.DefaultRequestHeaders.Add("User-Agent", "DevLiteServer/1.0");
+
+            string json = await http.GetStringAsync("https://nodejs.org/dist/index.json");
+            using var doc = JsonDocument.Parse(json);
+
+            foreach (var pkg in DefaultNodePackages)
+            {
+                pkg.SecurityVersions.Clear();
+            }
+
+            var seenLatestMajor = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var entry in doc.RootElement.EnumerateArray())
+            {
+                if (!entry.TryGetProperty("version", out var verProp)) continue;
+                string rawVer = verProp.GetString() ?? "";
+                if (string.IsNullOrWhiteSpace(rawVer) || rawVer.Contains('-')) continue; // skip pre-releases
+
+                if (!entry.TryGetProperty("files", out var filesProp) || filesProp.ValueKind != JsonValueKind.Array)
+                    continue;
+
+                bool hasWinX64Zip = false;
+                foreach (var f in filesProp.EnumerateArray())
+                {
+                    if (string.Equals(f.GetString(), "win-x64-zip", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasWinX64Zip = true;
+                        break;
+                    }
+                }
+                if (!hasWinX64Zip) continue;
+
+                string cleanVer = rawVer.TrimStart('v', 'V');
+                int dotIdx = cleanVer.IndexOf('.');
+                if (dotIdx <= 0) continue;
+                string major = cleanVer[..dotIdx];
+
+                var match = DefaultNodePackages.FirstOrDefault(p => p.Id.Equals($"node-v{major}", StringComparison.OrdinalIgnoreCase));
+                if (match == null) continue;
+
+                if (seenLatestMajor.Add(major))
+                {
+                    match.LatestVersion = cleanVer;
+                    match.DownloadUrl = $"https://nodejs.org/dist/{rawVer}/node-{rawVer}-win-x64.zip";
+                }
+
+                if (entry.TryGetProperty("security", out var secProp) && secProp.ValueKind == JsonValueKind.True)
+                {
+                    match.SecurityVersions.Add(cleanVer);
+                }
+            }
+
+            _lastNodeRefreshUtc = DateTime.UtcNow;
+        }
+        catch
+        {
+            // Silently retain built-in verified default URLs
+        }
+    }
+
+    public static Task RefreshAllRuntimeReleasesAsync(bool force = false)
+        => Task.WhenAll(RefreshPhpReleasesAsync(force), RefreshNodeReleasesAsync(force));
 }
